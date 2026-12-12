@@ -28,6 +28,7 @@ void hrt__test_reset_scheduler_state(void);
 void hrt__test_idle_counter_reset(void);
 unsigned long long hrt__test_idle_counter_value(void);
 void hrt__test_fast_forward_ticks(uint32_t delta);
+int hrt__test_sleepq_links_valid(void);
 void hrt__test_set_tick(uint32_t v);
 uint32_t hrt__test_get_tick(void);
 int hrt__test_task_state(int id);
