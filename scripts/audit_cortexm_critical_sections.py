@@ -95,6 +95,9 @@ REQUIRED_PATTERNS: dict[str, tuple[str, ...]] = {
     "src/core/hardrt_core.c": (
         r"static void sleepq_insert\(",
         r"static int sleepq_remove\(",
+        r"g_sleep_prev\[task_id\] = prev;",
+        r"g_sleep_prev\[next\] = prev;",
+        r"g_sleep_prev\[g_sleep_head\] = HRT_SLEEP_NONE;",
         r"const hrt_wait_cancel_fn_t cancel_fn = g_wait_cancel\[id\]",
         r"while \(g_sleep_head != HRT_SLEEP_NONE",
         r"static uint8_t ready_snapshot\(",
@@ -167,6 +170,13 @@ def audit(root: Path = ROOT) -> dict[str, object]:
                 raise InventoryError(
                     f"{rel}: timing-sensitive structural anchor missing: {pattern}"
                 )
+    # O(1) cancellation is a deliberate kernel property. Catch accidental
+    # reintroduction of scans into the isolated unlink helper.
+    core = (root / "src/core/hardrt_core.c").read_text(encoding="utf-8")
+    unlink = core.split("static int sleepq_remove(", 1)[1].split(
+        "static void timer_clear_locked(", 1)[0]
+    if re.search(r"\b(for|while)\s*\(", unlink) is not None:
+        raise InventoryError("timeout cancel helper has a variable-length walk")
     return {
         "status": STATUS,
         "entry_sites": sum(len(sites) for sites in inventory.values()),
@@ -203,9 +213,10 @@ def model(n: int, m: int, queue_bytes: int | None,
         },
         "work_envelopes_not_cycles": {
             "ready_fifo_scan_for_removal_at_most_N": n,
-            "delta_timeout_queue_scan_per_insert_or_cancel_at_most_N": n,
+            "delta_timeout_insert_scan_at_most_N": n,
+            "delta_timeout_cancel_neighbor_updates_O1": 1,
             "event_waiters_examined_at_most_N": n,
-            "event_set_total_timeout_unlink_visits_at_most_N_squared": n * n,
+            "event_set_total_timeout_unlink_neighbor_updates_at_most_N": n,
             "pi_owner_chain_nodes_at_most_N": n,
             "pi_waiter_and_ready_removal_walks_conservative": pi_scans,
             "mutex_unlock_two_propagations_conservative": 2 * pi_scans,
@@ -231,7 +242,8 @@ def self_test() -> None:
     assert [name for name, _ in source_sites(synthetic)] == ["first", "second"]
     sample = model(8, 8, 1024, 8)
     work = sample["work_envelopes_not_cycles"]
-    assert work["event_set_total_timeout_unlink_visits_at_most_N_squared"] == 64
+    assert work["event_set_total_timeout_unlink_neighbor_updates_at_most_N"] == 8
+    assert work["delta_timeout_cancel_neighbor_updates_O1"] == 1
     assert work["pi_waiter_and_ready_removal_walks_conservative"] == 576
     assert work["queue_copy_bytes_on_successful_send_or_recv"] == 1024
     for args in ((0, 8, 4, 0), (8, 0, 4, 0), (8, 8, 0, 9), (8, 8, -1, 0)):

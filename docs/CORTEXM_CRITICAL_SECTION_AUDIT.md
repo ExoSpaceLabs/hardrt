@@ -98,19 +98,25 @@ Conservative per-operation **source-work envelopes** for valid state:
 |---|---|---|
 | READY push/pop and priority bitmap selection | `O(1)` | Instrumented scheduler profile; does not include full PendSV |
 | READY removal, task re-prioritization | up to `N` FIFO nodes per removal | Can occur during priority inheritance |
-| Delta sleeper insert/remove | up to `N` nodes traversed | Task sleep, timed IPC arm, satisfaction/timeout cleanup |
+| Delta sleeper insert | up to `N` nodes visited; `O(N)` | Stable equal-deadline FIFO insertion retained |
+| Delta sleeper cancellation | predecessor/target/successor updates; `O(1)` | One private predecessor byte per task; preserves delta accounting under kernel lock |
 | Task creation | `O(N)` stack-overlap / slot checks | `hrt_create_task` wrapper holds a critical section during creation |
 | Scheduler policy switch | `O(N+P)` READY snapshot/rebuild | Entire policy transition executes under one mask |
-| Semaphore or task notification wake | constant queue/state work, **plus up to `N`** for timed waiter unlink | Fast-path cost differs from timed-wake path |
-| Queue send/receive | copy exactly `Q` bytes on success, **plus up to `N`** timed waiter unlink work | No universal numeric masked-time bound without qualified Q and memory configuration |
-| Event set/ISR set | up to `W <= N` waiters examined; for timed matches up to `W * N <= N²` timeout-list visits | Event waiter scan alone is not the whole masking budget |
+| Semaphore or task notification wake | `O(1)` timeout-list cancellation plus primitive wake bookkeeping | Timed-wake cost remains workload/configuration-dependent |
+| Queue send/receive | copy exactly `Q` bytes on success, plus `O(1)` timer cancellation and queue work | No universal numeric masked-time bound without qualified Q and memory configuration |
+| Event set/ISR set | up to `W <= N` event waiters scanned, each with `O(1)` timeout unlink: `O(W)` | Previously quadratic deep cancellation is now linear structurally, but physical timing requires requalification |
 | Mutex owner donation propagation | at most `N` owner-chain nodes; each may inspect at most `M*N` waiters and perform bounded READY removal | Conservative bookkeeping walk envelope `(M+1)*N²`, **not** cycles |
-| Contended mutex unlock | may propagate to old and new owner, plus timer unlink and READY publication | Conservatively two donation envelopes plus `O(N)`; not the uncontended result |
+| Contended mutex unlock | may propagate to old and new owner, plus `O(1)` timer unlink and READY publication | Conservatively two donation envelopes plus `O(N)` for primitive FIFO/READY operations; not the uncontended result |
 | Single mutex timeout | FIFO waiter removal `O(N)`, PI donation withdrawal `O((M+1)*N²)` | Executes from timeout callback inside tick processing |
 | Tick processing with `K` expiries | `O(K)` normal expiry/READY work **plus** cancellation callbacks; conservatively `O(K*((M+1)*N²+N))` | Do not substitute the no-expiry tick benchmark for mass timeout costs |
 
 The walker in the audit script emits intentionally loose **visit-count
-envelopes**, not operation counts converted into cycles. In particular,
+envelopes**, not operation counts converted into cycles. The predecessor
+array makes arbitrary timer removal constant-time in the common core
+for valid timer membership and serialized mutation; insertion remains
+linear and expiry callbacks retain their primitive-specific costs.
+The hosted `hrt__test_sleepq_links_valid()` hook checks both directions,
+timer membership and detached nodes after head, middle and tail mutations. In particular,
 a donation propagation can include READY-queue rearrangement. Tight
 configuration-specific limits require a controlled scenario that reaches
 each claimed population and the actual compiled code/path. Derived
@@ -177,6 +183,13 @@ This repository currently does **not** supply qualified numerical
 - PR #117 BASEPRI masking pilot: **3/3 diagnostic PASS** at source
   `1fc959ae`; synthetic masked/unmasked software-pend-to-C-handler
   average delta 3,416 cycles (64 MHz), plus separate work cost.
+- PR #119 timed event mass-wake pilot: 1/8/16/32 timed waiters,
+  10,000 samples each; W=32 equal-deadline FIFO wake interior averaged
+  14,134 cycles at 64 MHz (220.84 µs), measured before this optimization.
+- PR #120 adverse reverse-deadline unlink: 1/8/16/32 timed waiters,
+  10,000 samples each; W=32 interior averaged 26,176 cycles at 64 MHz
+  (409.0 µs) **before optimization**. Both #119/#120 are instrumented
+  pilot measurements, not WCET.
 - Existing sync benchmark: 14 uncontended operation metrics (API and
   inside-critical diagnostics) at representative payload sizes
   `4/16/64/256/1024` bytes, not a contended/mass-wake maxima campaign.
@@ -185,8 +198,9 @@ This repository currently does **not** supply qualified numerical
   peripheral assertion and full **edge-to-edge** mask guarantees.
 
 **Not yet qualified:** contended PI donation/withdrawal and multiple timeout
-cases as a function of `N/M`; event mass wake with timed waiters causing
-multiple delta queue unlinks; edge-to-edge masked interval; queue-copy
+cases as a function of `N/M`; optimized event mass wake with timed waiters
+(including FIFO and reverse-deadline cases) requires new, same-board physical
+comparison; edge-to-edge masked interval; queue-copy
 memory-placement envelope; application-specific finite H/D; compositional
 schedulability under higher-priority IRQ and task arrivals.
 

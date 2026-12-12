@@ -106,6 +106,7 @@ uintptr_t hrt__load_next_sp_and_set_current(int next_id);
 uintptr_t hrt__schedule(uintptr_t old_sp);
 
 #ifdef HARDRT_TEST_HOOKS
+int hrt__test_sleepq_links_valid(void);
 void hrt__test_set_tick(uint32_t v);
 uint32_t hrt__test_get_tick(void);
 uint16_t hrt__test_task_slice_left(int id);
