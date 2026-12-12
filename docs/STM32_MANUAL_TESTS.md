@@ -225,6 +225,70 @@ Differences between FIFO and reverse-deadline samples are *observed*
 costs, not formal upper bounds. This mode does not expand the mandatory
 16-functional/56-benchmark release matrix.
 
+## v0.7 simultaneous timed expiry and mutex PI withdrawal (development-only)
+
+`--only timeout-batch-sem` and `--only timeout-batch-mutex` exercise
+**actual** deadline expiry processing in a software-pended TIM2 ISR,
+not merely event satisfaction that cancels a future timeout.
+Both run at **K = 1, 8, 16, 32 actual blocked timed waiters** and
+10,000 synthetic external ticks per workload by default. The STM32
+TIM2 hardware timer is **not configured or running**.
+
+```bash
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only timeout-batch-sem --clean-builds --debug-timeout 180
+
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only timeout-batch-mutex --clean-builds --debug-timeout 180
+```
+
+All waiters have priority 0; one controller has base priority 2.
+In **sem** mode, each of K waiters calls `hrt_sem_take_until` on an
+empty semaphore with deadline `hrt_tick_now() + 1`.
+The controller software-pends a priority-12 TIM2 interrupt exactly once
+per sample. Its handler invokes `hrt_tick_from_isr` and asserts that
+the HardRT tick advanced by one, all K semaphore timeouts were unlinked,
+and exactly **one outer BASEPRI critical section** was profiled. Each
+woken task must observe `HRT_WAIT_TIMEOUT` and re-arm before the next
+tick. K genuine timeout callbacks therefore occur in one tick batch.
+
+In **mutex** mode, the controller owns a mutex and then spawns K
+priority-0 timed mutex waiters. It is priority-2 at creation; after
+these waiters block on the owned mutex, priority inheritance must
+donate priority **0** to the controller. TIM2 expiry removes all K
+waiters, invokes the real mutex timeout cancel callback, withdraws
+their donation and restores effective owner priority to **2** before
+the handler completes. Each waiter observes timeout, then re-arms
+and re-establishes the donation before the following sample.
+
+The diagnostic reads the private `_hrt_tcb_t` priority **only** to
+verify this controlled benchmark workload. No private TCB layout is
+exposed through the public HardRT headers or installed application
+API. The mutex test samples the **timeout/withdrawal path** in the
+tick handler, not the cost of each individual task's preceding
+`hrt_mutex_lock_until` donation when re-arming. The prior
+contended handoff benchmark covers a different path.
+
+Each of the four physical images emits the two paired DWT metrics
+`tick_expiry_critical_interior` and
+`tick_expiry_basepri_raise_restore_bracket` in the 8-row CSV.
+GDB/CSV accepts only complete counts and ranges, initial/restored
+BASEPRI=0, K * samples timeouts, final tick equal to samples, and
+owner priority **0→2** in mutex mode (or **2→2** in semaphore mode).
+
+**Expected filtered result per mode:** board probe PASS,
+4/4 diagnostic benchmarks PASS, 0 firmware errors, 16 functional
+tests deliberately NOT RUN. Both modes are separate development-only
+qualifications and never increase the mandatory 16/56 release suite.
+
+**Limitations:** the two values are instrumented interior and
+pre-raise-to-post-restore bracketing elapsed cycles, not exact
+architectural masking or WCET. The bracket may include unmasked
+post-restore delay. Real hardware timer arrival, arbitrary ISR
+interference, all mutex-owner chain shapes and worst-case callback
+cost are not covered. The same-tick batch uses equal deadlines and
+one owner; more complex PI chains still require independent analysis.
+
 ## Synchronization timing: integrated release matrix and scoped development shortcut
 
 The canonical full/unfiltered runner includes all 14 synchronization metrics
