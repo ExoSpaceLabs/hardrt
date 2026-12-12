@@ -233,6 +233,12 @@ static void controller_task(void *arg) {
                             g_waiter_stacks[i], STACK_WORDS,
                             &waiter_attr) < 0)
             fail(73u);
+        /* Mutex PI may boost this owner to priority 0 after the first
+         * waiter blocks. Later created priority-0 waiters are peers and
+         * do NOT necessarily preempt the owner automatically. Yield once
+         * after each publication so each actually joins the mutex wait
+         * queue before the first timed-expiry batch begins. */
+        hrt_yield();
     }
 
     for (uint32_t sample = 0u; sample < HRT_TIMEOUT_BATCH_SAMPLES; ++sample) {
