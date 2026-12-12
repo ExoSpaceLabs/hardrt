@@ -84,4 +84,18 @@ hrt_qual_count
 (( BENCHMARK_PASS == 4 && BENCHMARK_FAIL == 0 )) || die "adverse timed event benchmark count"
 (( FUNCTIONAL_PASS == 0 && FUNCTIONAL_FAIL == 0 )) || die "adverse timed event isolation"
 
+# Both new same-tick timeout campaigns are development-only, 4 images each.
+# Never count these 8 diagnostics toward the canonical 16/56 matrix.
+for primitive in sem mutex; do
+  reset_cases
+  hrt_qual_record probe "Board probe" PASS "" "" ""
+  for w in 1 8 16 32; do
+    hrt_qual_record benchmark "DWT $primitive timed expiry batch, $w waiters" PASS "" "" ""
+  done
+  hrt_qual_count
+  (( PROBE_PASS == 1 && PROBE_FAIL == 0 )) || die "timeout $primitive board probe"
+  (( BENCHMARK_PASS == 4 && BENCHMARK_FAIL == 0 )) || die "timeout $primitive case count"
+  (( FUNCTIONAL_PASS == 0 && FUNCTIONAL_FAIL == 0 )) || die "timeout $primitive functional isolation"
+done
+
 echo "STM32 qualification result accounting: PASS"
