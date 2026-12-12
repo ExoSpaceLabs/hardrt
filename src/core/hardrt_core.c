@@ -1237,6 +1237,41 @@ void hrt_error(const hrt_err code) {
 }
 
 #ifdef HARDRT_TEST_HOOKS
+/* Hosted-only structural invariant check. This validates BOTH directions,
+ * timer membership and detached-node hygiene after cancellation/expiry. No
+ * allocator and no production-state changes; call only under a quiescent test
+ * scheduler or from a task while the hosted kernel lock is owned. */
+int hrt__test_sleepq_links_valid(void) {
+    uint8_t seen[HARDRT_MAX_TASKS] = {0};
+    uint8_t prev = HRT_SLEEP_NONE;
+    uint8_t current = g_sleep_head;
+    int count = 0;
+
+    while (current != HRT_SLEEP_NONE) {
+        if (current >= HARDRT_APP_MAX_TASKS ||
+            seen[current] != 0u ||
+            g_timer_kind[current] == (uint8_t)HRT_TIMER_NONE ||
+            g_sleep_prev[current] != prev ||
+            ++count > HARDRT_APP_MAX_TASKS) {
+            return 0;
+        }
+        seen[current] = 1u;
+        prev = current;
+        current = g_sleep_next[current];
+    }
+
+    for (int id = 0; id < HARDRT_MAX_TASKS; ++id) {
+        if (seen[id] != 0u) continue;
+        if (g_timer_kind[id] != (uint8_t)HRT_TIMER_NONE ||
+            g_sleep_prev[id] != HRT_SLEEP_NONE ||
+            g_sleep_next[id] != HRT_SLEEP_NONE ||
+            g_sleep_delta[id] != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 void hrt__test_set_tick(uint32_t v) { g_tick = v; }
 uint32_t hrt__test_get_tick(void) { return g_tick; }
 void hrt__test_reset_wake_preempt_decisions(void) { g_test_wake_preempt_decisions = 0u; }
