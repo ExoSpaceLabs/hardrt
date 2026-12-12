@@ -48,4 +48,16 @@ if hrt_qual_record benchmark "wrong" UNKNOWN "" "" "" 2>/dev/null; then
 fi
 (( ${#KINDS[@]} == 2 )) || die "invalid record leaked into results"
 
+# Optional masked-IRQ pilot must account for exactly three benchmark cases,
+# without changing the mandatory unfiltered 16/56 acceptance matrix.
+reset_cases
+hrt_qual_record probe "Board probe" PASS "" "" ""
+for name in low_unmasked low_masked high_masked; do
+  hrt_qual_record benchmark "DWT BASEPRI $name IRQ response" PASS "" "" ""
+done
+hrt_qual_count
+(( PROBE_PASS == 1 && PROBE_FAIL == 0 )) || die "BASEPRI pilot board probe"
+(( BENCHMARK_PASS == 3 && BENCHMARK_FAIL == 0 )) || die "BASEPRI pilot benchmark count"
+(( FUNCTIONAL_PASS == 0 && FUNCTIONAL_FAIL == 0 )) || die "BASEPRI pilot functional isolation"
+
 echo "STM32 qualification result accounting: PASS"
