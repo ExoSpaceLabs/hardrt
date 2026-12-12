@@ -107,7 +107,47 @@ historical published PASS statement remains a record of the original run.
 The existing archive/finalizer helpers remain optional utilities for temporary
 diagnostics, not release gates or expected operator tasks.
 
-## Current 0.6 release-candidate matrix
+## v0.7.0 release candidate: mandatory frozen-source matrix
+
+For the versioned **0.7.0** candidate on `develop`, execute
+`scripts/stm32_manual_test_full.sh` **without `--only`** on a clean tracked
+worktree. Its complete physical gate is:
+
+```text
+Board/OpenOCD probe PASS
+16/16 functional contracts PASS
+56/56 benchmark metrics PASS (43 physical benchmark images)
+Overall PASS
+```
+
+All hardware qualification evidence must identify the exact tested
+`develop` commit, NUCLEO-H755ZI-Q/CM7 target, clock/toolchain/Cube revision
+and result totals. The normal unprofiled production library and the
+opt-in synchronization timing image have distinct build configurations.
+The additional four mandatory measurements are yield/scheduler/handoff
+diagnostics; independent `--only interference`, `--only masking`,
+`--only event-timed`, `--only event-timed-deep`,
+`--only timeout-batch-sem`, `--only timeout-batch-mutex`, and
+`--only rt-gaps` remain **development-only** and do not inflate the 16/56
+release contract.
+
+The full hardware campaign occurs **after** root `VERSION=0.7.0`, notes,
+source, scripts and CI are frozen on `develop`, and **before** promotion to
+`main`. Do not reuse the development 16/16 `rt-gaps` diagnostic verdict
+in place of the release 16-functional/56-metric pass. Actual hardware
+qualification results are not pre-populated: record exact SHA and final
+verdict in the release notes and promotion review only after verification.
+
+The release may establish bounded kernel operations and observed
+configuration-dependent timing while leaving full numerical WCET,
+external IRQ event-to-handler, PendSV masking and application-specific
+mutex `H`/`D` response-budget proof open. An observed 32-waiter mutex
+timeout bracket that exceeds 1 ms at 64 MHz is a documented
+configuration-sensitive risk, **not** a universal 1 ms contract or an
+invariant kernel failure. Follow-up PI scalability optimization is
+tracked under #123 for 0.8; do not silently claim it is part of 0.7.
+
+## Historical 0.6 release qualification matrix
 
 The complete frozen-candidate hardware gate is:
 
