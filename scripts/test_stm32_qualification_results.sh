@@ -60,4 +60,16 @@ hrt_qual_count
 (( BENCHMARK_PASS == 3 && BENCHMARK_FAIL == 0 )) || die "BASEPRI pilot benchmark count"
 (( FUNCTIONAL_PASS == 0 && FUNCTIONAL_FAIL == 0 )) || die "BASEPRI pilot functional isolation"
 
+# Optional timed event mass-wake pilot has four independent W populations;
+# it must never inflate the mandatory unfiltered 16/56 release matrix.
+reset_cases
+hrt_qual_record probe "Board probe" PASS "" "" ""
+for w in 1 8 16 32; do
+  hrt_qual_record benchmark "DWT timed event mass-wake, $w waiters" PASS "" "" ""
+done
+hrt_qual_count
+(( PROBE_PASS == 1 && PROBE_FAIL == 0 )) || die "timed event pilot board probe"
+(( BENCHMARK_PASS == 4 && BENCHMARK_FAIL == 0 )) || die "timed event pilot benchmark count"
+(( FUNCTIONAL_PASS == 0 && FUNCTIONAL_FAIL == 0 )) || die "timed event pilot functional isolation"
+
 echo "STM32 qualification result accounting: PASS"
