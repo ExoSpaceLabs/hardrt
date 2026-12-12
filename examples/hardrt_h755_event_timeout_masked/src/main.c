@@ -49,6 +49,10 @@ extern void SystemInit(void);
  * opt-in HARDRT_CORTEXM_CRIT_PROFILE=ON flag. */
 extern volatile uint32_t hrt__bench_cs_last_cycles;
 extern volatile uint32_t hrt__bench_cs_outer_count;
+extern volatile uint32_t hrt__bench_cs_bracket_last_cycles;
+extern volatile uint32_t hrt__bench_cs_bracket_outer_count;
+extern volatile uint32_t hrt__bench_cs_last_prev_basepri;
+extern volatile uint32_t hrt__bench_cs_last_restored_basepri;
 
 typedef struct {
     uint32_t error;               /* +0 */
@@ -64,10 +68,18 @@ typedef struct {
     uint32_t port_profiled;       /* +40 */
     uint32_t event_bits;          /* +44 */
     uint32_t adverse_order;       /* +48 */
+    uint32_t bracket_min;         /* +52 */
+    uint32_t bracket_avg;         /* +56 */
+    uint32_t bracket_max;         /* +60 */
+    uint32_t bracket_profiled;    /* +64 */
+    uint32_t initial_basepri;     /* +68 */
+    uint32_t restored_basepri;    /* +72 */
 } event_timing_result_t;
 _Static_assert(offsetof(event_timing_result_t, masked_min) == 28u,
                "timed event diagnostic result ABI");
-_Static_assert(sizeof(event_timing_result_t) == 52u,
+_Static_assert(offsetof(event_timing_result_t, bracket_min) == 52u,
+               "timed event diagnostic bracket result ABI");
+_Static_assert(sizeof(event_timing_result_t) == 76u,
                "timed event diagnostic result ABI");
 
 typedef struct {
@@ -82,6 +94,7 @@ static uint32_t waiter_stacks[HRT_EVENT_TIMED_WAITERS][STACK_WORDS]
 static uint32_t controller_stack[STACK_WORDS] __attribute__((aligned(8)));
 static hrt_event_t g_event;
 static stats_t g_masked;
+static stats_t g_bracket;
 static volatile uint32_t g_wake_count;
 static volatile uint32_t g_irq_count;
 static volatile uint32_t g_error;
@@ -113,16 +126,31 @@ static void finish(uint32_t error) {
     g_result.port_profiled = g_masked.count;
     g_result.event_bits = g_event.bits;
     g_result.adverse_order = HRT_EVENT_TIMED_ADVERSE_ORDER;
+    g_result.bracket_min = g_bracket.count == 0u ? 0u : g_bracket.min;
+    g_result.bracket_avg = g_bracket.count == 0u ? 0u :
+        (uint32_t)(g_bracket.sum / g_bracket.count);
+    g_result.bracket_max = g_bracket.max;
+    g_result.bracket_profiled = g_bracket.count;
+    g_result.initial_basepri = hrt__bench_cs_last_prev_basepri;
+    g_result.restored_basepri = hrt__bench_cs_last_restored_basepri;
 
     if (g_result.error == 0u &&
         (g_irq_count != HRT_EVENT_TIMED_SAMPLES ||
          g_wake_count != HRT_EVENT_TIMED_SAMPLES * HRT_EVENT_TIMED_WAITERS ||
          g_masked.count != HRT_EVENT_TIMED_SAMPLES ||
+         g_bracket.count != HRT_EVENT_TIMED_SAMPLES ||
          g_event.wait_count != HRT_EVENT_TIMED_WAITERS ||
          g_event.bits != 0u ||
          g_result.masked_min == 0u ||
          g_result.masked_min > g_result.masked_avg ||
-         g_result.masked_avg > g_result.masked_max))
+         g_result.masked_avg > g_result.masked_max ||
+         g_result.bracket_min < g_result.masked_min ||
+         g_result.bracket_avg < g_result.masked_avg ||
+         g_result.bracket_max < g_result.masked_max ||
+         g_result.bracket_min > g_result.bracket_avg ||
+         g_result.bracket_avg > g_result.bracket_max ||
+         g_result.initial_basepri != 0u ||
+         g_result.restored_basepri != 0u))
         g_result.error = 90u;
     NVIC_DisableIRQ(TIM2_IRQn);
     event_mask_timing_emit(&g_result);
@@ -139,6 +167,7 @@ static void hold_cm4(void) {
 
 void TIM2_IRQHandler(void) {
     const uint32_t before = hrt__bench_cs_outer_count;
+    const uint32_t before_bracket = hrt__bench_cs_bracket_outer_count;
     if (g_event.wait_count != HRT_EVENT_TIMED_WAITERS ||
         g_event.bits != 0u || g_error != 0u) {
         g_error = 50u;
@@ -148,15 +177,23 @@ void TIM2_IRQHandler(void) {
     const int rc = hrt_event_set_from_isr(&g_event, 0x1u, &need_switch);
     if (rc != 0 || need_switch == 0 ||
         hrt__bench_cs_outer_count != before + 1u ||
+        hrt__bench_cs_bracket_outer_count != before_bracket + 1u ||
         g_event.wait_count != 0u || g_event.bits != 0u) {
         g_error = 51u;
         return;
     }
     const uint32_t masked = hrt__bench_cs_last_cycles;
-    if (masked == 0u) {
+    const uint32_t bracket = hrt__bench_cs_bracket_last_cycles;
+    if (masked == 0u || bracket < masked ||
+        hrt__bench_cs_last_prev_basepri != 0u ||
+        hrt__bench_cs_last_restored_basepri != 0u) {
         g_error = 52u;
         return;
     }
+    if (bracket < g_bracket.min) g_bracket.min = bracket;
+    if (bracket > g_bracket.max) g_bracket.max = bracket;
+    g_bracket.sum += bracket;
+    g_bracket.count++;
     if (masked < g_masked.min) g_masked.min = masked;
     if (masked > g_masked.max) g_masked.max = masked;
     g_masked.sum += masked;
@@ -215,6 +252,7 @@ int main(void) {
     DWT_CTRL |= 1u;
     if ((DWT_CTRL & 1u) == 0u) fail(1u);
     g_masked.min = UINT32_MAX;
+    g_bracket.min = UINT32_MAX;
     hrt_event_init(&g_event);
 
     const hrt_config_t config = {
