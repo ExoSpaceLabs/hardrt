@@ -121,6 +121,48 @@ contract and its production hardware validation remain separate. Broader
 interference scenarios, complete build/cache/FPU/memory metadata, and
 analytical blocking bounds remain open.
 
+## v0.7 timed event mass-wake critical interior (development-only)
+
+`--only event-timed` is a new H755 diagnostic that compares event flag
+wakeups with **1, 8, 16 and 32 actual blocked timed waiters**. It is not
+part of the mandatory 16-functional/56-metric release qualification suite.
+
+```bash
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only event-timed --clean-builds --debug-timeout 180
+```
+
+The runner flashes four independent images, each with a
+`HARDRT_CORTEXM_CRIT_PROFILE=ON` instrumented HardRT library. One lower-
+priority controller software-pends a priority-12 TIM2 ISR that calls
+`hrt_event_set_from_isr` with precisely `W` higher-priority event waiters
+blocked on `hrt_event_wait_until`. All W waits have long future deadlines,
+but `HRT_TICK_EXTERNAL` has **no driven tick**, so they never expire.
+Each satisfied waiter must be unlinked from the **delta timeout queue**
+while event-set executes under BASEPRI, then resume and re-arm its wait.
+The next sample begins only when all W waiters have re-blocked.
+
+The firmware asserts `W` registered waiters before every sample,
+one ISR event set, all W wakes, successful waiter re-arming, no stale event
+flags and exactly one profiled outer critical section in the set path.
+The GDB record validates min/average/max DWT cycles, error code,
+sample/IRQ/wake counts and profile count. CSV export rejects missing/invalid
+W=1/8/16/32 records and is covered by CLI-level self tests.
+
+**Expected filtered result:** board probe PASS, 4/4 diagnostic benchmark
+cases PASS, 0 failures; 16 functional cases deliberately NOT RUN.
+For a first physical run, retain the default 10,000 samples and use
+`--debug-timeout 180` to allow for the 32-waiter workload.
+
+**Measurement boundary:** the existing opt-in critical-section DWT profile
+starts **after** the port has raised BASEPRI and stops **before** restoring
+it. This is the inside-critical interval of the event-set producer path,
+not full edge-to-edge masking time, true IRQ-entry response or a WCET
+upper bound. `W` is the number of real timed waiters, not idle task slots
+or merely configured capacity. The data are a diagnostic comparison for
+review against [the structural audit](CORTEXM_CRITICAL_SECTION_AUDIT.md);
+never use this mode as complete release qualification.
+
 ## Synchronization timing: integrated release matrix and scoped development shortcut
 
 The canonical full/unfiltered runner includes all 14 synchronization metrics
