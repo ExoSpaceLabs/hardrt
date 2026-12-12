@@ -401,7 +401,7 @@ timing_case() {
     local count target min avg max error
     count="$(sed -n 's/^count=\([0-9][0-9]*\)$/\1/p' "$glog" | tail -n1)"
     target="$(sed -n 's/^event_hz=[0-9][0-9]* target_samples=\([0-9][0-9]*\)$/\1/p' "$glog" | tail -n1)"
-    error="$(sed -n 's/^error=\\([0-9][0-9]*\\)$/\\1/p' "$glog" | tail -n1)"
+    error="$(awk -F= '/^error=[0-9]+$/ { print $2 }' "$glog" | tail -n1)"
     read -r min avg max < <(sed -n 's/^min=\([0-9][0-9]*\) cycles, avg=\([0-9][0-9]*\) cycles (sum\/count=[0-9][0-9]*), max=\([0-9][0-9]*\) cycles$/\1 \2 \3/p' "$glog" | tail -n1) || true
     if ! grep -Fqx "RESULT: PASS" "$glog" || grep -qE 'hrt_error hit|timing example failure' "$glog" || [[ -z "$count" || -z "$target" || -z "$error" || -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" ]] || (( count != TIMING_SAMPLES || target != TIMING_SAMPLES || error != 0 || min > avg || avg > max )); then
       status=FAIL; notes="Automated timing acceptance failed."
