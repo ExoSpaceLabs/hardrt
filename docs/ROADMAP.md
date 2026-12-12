@@ -84,9 +84,22 @@ Explicitly deferred from the 0.6 critical path:
 - optional SVC/MPU privilege-boundary architecture (#87);
 - the complete formal interference/WCET qualification matrix from #37/#48/#49-#54.
 
-### 0.7.x — hard-real-time timing model and interference qualification
+### 0.7.x — timing evidence and bounded timeout cancellation
 
-The objective is to turn deterministic 0.5/0.6 semantics into reproducible configuration-specific timing evidence and analytical bounds where justified.
+The objective is to turn deterministic 0.5/0.6 semantics into reproducible
+configuration-specific timing evidence and analytically bounded kernel
+algorithms. The **0.7.0 release candidate** delivers O(1) arbitrary
+timer cancellation, a larger 16-functional/56-benchmark H755 release
+matrix, opt-in BASEPRI bracket/IRQ-interference and timed IPC/PI profiling.
+Final hardware release qualification is still mandatory.
+
+The first-release scope is **not** to claim a numeric universal WCET or
+task response-time upper bound. An observed mean inclusive BASEPRI bracket
+for a deliberately contended 32-waiter mutex-expiry batch exceeded 1 ms
+at 64 MHz. This is a configuration/application constraint rather than
+proof of a universal 1 ms kernel requirement. We will not redesign PI
+before shipping the fully qualified 0.7.0 candidate solely to improve
+that microbenchmark. Follow-up PI batching work is #123 under **0.8.x**.
 
 Primary work:
 
@@ -101,11 +114,21 @@ Primary work:
 - regression thresholds only after normal run-to-run variance is understood;
 - convert measurements into explicit configuration-specific upper-bound models where the evidence and architecture permit it.
 
-The target is not a single attractive latency number. The target is a timing model that tells an application engineer what assumptions are required to reason about worst-case response.
+The target is not a single attractive latency number. The long-term
+target is a timing model that tells an application engineer which
+clock, memory, IRQ and task-set assumptions are required to reason about
+worst-case response. **Unfinished items in this section remain open for
+the 0.8+ qualification progression**, not hidden 0.7.0 release gates.
+The v0.7.0 release gate is an exact-version, clean-source, unfiltered
+16/56 H755 physical PASS plus green CI and accurately limited claims.
 
-### 0.8.x — pre-1 kernel/API hardening and portability cleanup
+### 0.8.x — PI scalability, pre-1 API hardening and portability cleanup
 
-The objective is to remove remaining pre-1 API/architecture debt before the public contract is frozen.
+The next line begins with the **batched mutex PI recomputation evaluation**
+for many same-tick timeout expiries (#123), alongside unfinished
+application-specific timing/interference bounds from #51–#54.
+The objective also includes removing remaining pre-1 API/architecture
+debt before the public contract is frozen.
 
 Primary work:
 

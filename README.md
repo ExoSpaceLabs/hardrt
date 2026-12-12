@@ -11,7 +11,7 @@
 
 The Cortex-M target is being developed toward an **explicitly qualified hard real-time RTOS contract**. The goal is deterministic, statically bounded kernel behavior with bounded synchronization/blocking and reproducible configuration-specific timing evidence suitable for schedulability analysis, not merely preemption or low average latency. See [HARD_REAL_TIME.md](docs/HARD_REAL_TIME.md) and [ROADMAP.md](docs/ROADMAP.md).
 
-**Current source version:** `0.6.0` (hardware-qualified; check GitHub Releases for publication status)
+**Current source version:** `0.7.0` **release candidate** (full H755 16/56 qualification and `main` publication pending). The published 0.6.0 release remains available.
 
 ## Feature set
 
@@ -28,7 +28,17 @@ The Cortex-M target is being developed toward an **explicitly qualified hard rea
 - **CMake package:** installation and `find_package(HardRT)` consumption.
 - **Optional C++17 wrapper:** header-only task/IPC/signal wrappers enabled with `HARDRT_ENABLE_CPP`.
 
-HardRT 0.6.0 includes a shared absolute-tick IPC timeout engine (semaphores, queues, mutexes, events and notifications), bounded transitive priority inheritance for `HRT_SCHED_PRIORITY` / `HRT_SCHED_PRIORITY_RR`, and phase-preserving periodic release. **Global RR remains priority-agnostic**, so it offers no priority-inversion bound. Automatic mutex owner-death recovery, tickless idle and high-resolution timers remain unsupported. The bounded algorithms and measured critical-section maxima are not universal WCET guarantees.
+HardRT 0.6.0 established a shared absolute-tick IPC timeout engine
+(semaphores, queues, mutexes, events and notifications), bounded transitive
+priority inheritance for `HRT_SCHED_PRIORITY` / `HRT_SCHED_PRIORITY_RR`,
+and phase-preserving periodic release. **0.7.0** adds O(1) timer cancellation
+through private predecessor links and expanded H755 timing/interference
+diagnostics (mandatory 16 functional / 56 benchmark release matrix).
+**Global RR remains priority-agnostic**, so it offers no priority-inversion
+bound. Automatic mutex owner-death recovery, tickless idle and high-resolution
+timers remain unsupported. The bounded algorithms and measured critical
+durations are not universal WCET guarantees. Mutex PI batch optimization
+is deferred to 0.8 (#123).
 
 ## Port behavior
 
@@ -117,7 +127,7 @@ cmake --install build --prefix "$PWD/build/install"
 Consume from another CMake project:
 
 ```cmake
-find_package(HardRT 0.6 REQUIRED)
+find_package(HardRT 0.7 REQUIRED)
 add_executable(app main.c)
 target_link_libraries(app PRIVATE HardRT::hardrt)
 ```
@@ -189,7 +199,15 @@ The release-grade physical entry point for NUCLEO-H755ZI-Q / CM7 is:
 ./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 --clean-builds
 ```
 
-The **0.6.0 hardware qualification** requires **16 functional contracts + 52 benchmark metrics across 39 build/flash images**, including 14 DWT synchronization critical-section/copy metrics. The complete unfiltered NUCLEO-H755ZI-Q CM7 run on qualified source `bf903a50b984572a04e1c201b79ecac4f0d58b6e` passed 16/16 functional and 52/52 benchmark metrics with board probe PASS and zero failures. The qualified `develop` source was promoted to `main` by release PR #110; a merge commit has a different SHA without necessarily changing qualified build inputs. Historical v0.5 runs used 13 functional contracts + 38 benchmarks and must not be reused as evidence for 0.6 or as universal WCET claims.
+The **0.6.0 historical hardware qualification** required **16 functional contracts + 52 benchmark metrics across 39 build/flash images**, including 14 DWT synchronization critical-section/copy metrics. The complete unfiltered NUCLEO-H755ZI-Q CM7 run on qualified source `bf903a50b984572a04e1c201b79ecac4f0d58b6e` passed 16/16 functional and 52/52 benchmark metrics with board probe PASS and zero failures. The qualified `develop` source was promoted to `main` by release PR #110; a merge commit has a different SHA without necessarily changing qualified build inputs. Historical v0.5 runs used 13 functional contracts + 38 benchmarks and must not be reused as evidence for 0.6 or as universal WCET claims.
+
+For the **0.7.0 release candidate**, the frozen clean `develop` commit
+requires an unfiltered **16/16 functional + 56/56 benchmark metric**
+NUCLEO-H755ZI-Q/CM7 physical PASS (43 benchmark build/flash images),
+plus complete CI and source-equivalence checks **before** promotion to
+`main`. Filtered `--only rt-gaps` work is diagnostic evidence, not
+that release gate. See the [0.7 release notes](RELEASE_NOTES.md) for
+configuration-specific PI timing and deployment limits.
 
 See [QUALIFICATION.md](docs/QUALIFICATION.md), [STM32_MANUAL_TESTS.md](docs/STM32_MANUAL_TESTS.md), and [STATISTICS.md](docs/STATISTICS.md).
 
@@ -200,7 +218,8 @@ HardRT is being engineered toward configuration-specific hard-real-time guarante
 The explicit pre-1 progression is:
 
 - **0.6.x:** bounded IPC timeouts, bounded mutex priority inversion, absolute periodic release timing, and synchronization-critical bound decisions;
-- **0.7.x:** timing/interference decomposition and configuration-specific upper-bound work;
+- **0.7.x:** bounded timer cancellation, timer/IRQ/mutex timing decomposition and measured H755 evidence; full numerical timing models remain conditional;
+- **0.8.x:** next-stage PI scalability and source/API hardening;
 - **0.8.x:** pre-1 kernel/API hardening, portability cleanup, static-memory accounting, and static-analysis depth;
 - **0.9.x:** frozen 1.0 candidate and complete qualification campaign;
 - **1.0.0:** stable, explicitly qualified hard-real-time contract for documented Cortex-M configurations.
@@ -211,7 +230,10 @@ See [HARD_REAL_TIME.md](docs/HARD_REAL_TIME.md) and [ROADMAP.md](docs/ROADMAP.md
 
 ## Compatibility
 
-0.6.0 is a pre-1.0 minor release that adds deadline APIs and priority-inheritance state. Existing applications must rebuild against the new headers and library together; no cross-minor binary compatibility is claimed. The 0.5.1 patch is historical; consult GitHub Releases to determine which version has been published. See [COMPATIBILITY.md](docs/COMPATIBILITY.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md).
+0.7.0 is a pre-1.0 minor release that builds on the 0.6 deadline APIs and
+priority-inheritance state while optimizing internal timeout cancellation.
+Existing applications must rebuild against matching headers and library;
+no cross-minor binary compatibility is claimed. The 0.5.1 patch is historical; consult GitHub Releases to determine which version has been published. See [COMPATIBILITY.md](docs/COMPATIBILITY.md) and [RELEASE_NOTES.md](RELEASE_NOTES.md).
 
 ## License
 
