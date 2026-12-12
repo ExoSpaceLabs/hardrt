@@ -175,7 +175,7 @@ def audit(root: Path = ROOT) -> dict[str, object]:
     core = (root / "src/core/hardrt_core.c").read_text(encoding="utf-8")
     unlink = core.split("static int sleepq_remove(", 1)[1].split(
         "static void timer_clear_locked(", 1)[0]
-    if re.search(r"\\b(for|while)\\s*\\(", unlink) is not None:
+    if re.search(r"\b(for|while)\s*\(", unlink) is not None:
         raise InventoryError("timeout cancel helper has a variable-length walk")
     return {
         "status": STATUS,
