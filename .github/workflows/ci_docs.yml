@@ -69,6 +69,9 @@ jobs:
           python3 scripts/check_release_qualification_diff.py HEAD HEAD
           python3 scripts/test_release_contract.py
           python3 scripts/test_mutex_blocking_bound.py
+          python3 scripts/audit_cortexm_critical_sections.py --self-test
+          python3 scripts/audit_cortexm_critical_sections.py
+          python3 scripts/audit_cortexm_critical_sections.py --task-capacity 32 --max-mutexes-held 8 --queue-item-bytes 256 --expiries 32 --json > "$RUNNER_TEMP/cortexm-work-model.json"
 
           python3 scripts/mutex_blocking_bound.py --help >/dev/null
           bash -n scripts/package_stm32_qualification.sh
