@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -209,6 +210,23 @@ def self_test() -> None:
                 f"irq_hp_handler={triple} cycles (min/avg/max)\n"
                 "RESULT: PASS\n", encoding="utf-8")
         assert export(run, output, "abc", 8, "interference") == 4
+        # Test the *CLI* contract, not just export(): a previous hardware
+        # runner failed because argparse rejected --mode interference even
+        # though the underlying export() accepted it.
+        cli_output = run / "cli_metrics.csv"
+        cli = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()),
+             "--run-dir", str(run), "--output", str(cli_output),
+             "--source-sha", "abc", "--samples", "8",
+             "--mode", "interference"],
+            check=False, capture_output=True, text=True,
+        )
+        assert cli.returncode == 0, cli.stderr
+        with cli_output.open(newline="", encoding="utf-8") as file:
+            csv_rows = list(csv.DictReader(file))
+        assert len(csv_rows) == 4
+        assert {item["case"] for item in csv_rows} == {
+            "yield_switch", "irq_baseline", "irq_hp_nested"}
         (raw / "timing_irq_hp_nested_gdb.log").write_text(
             (raw / "timing_irq_hp_nested_gdb.log").read_text(
                 encoding="utf-8").replace("irq_hp_count=8", "irq_hp_count=7"),
@@ -236,7 +254,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--samples", type=int)
-    parser.add_argument("--mode", choices=("all", "functional", "benchmark"),
+    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference"),
                         default="all")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
