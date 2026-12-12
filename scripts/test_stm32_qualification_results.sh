@@ -98,4 +98,18 @@ for primitive in sem mutex; do
   (( FUNCTIONAL_PASS == 0 && FUNCTIONAL_FAIL == 0 )) || die "timeout $primitive functional isolation"
 done
 
+# One combined 16-case RT timing-gap diagnostic is still NOT the mandatory
+# release 16-functional/56-benchmark matrix. Validate distinct accounting.
+reset_cases
+hrt_qual_record probe "Board probe" PASS "" "" ""
+for family in event_timed event_timed_deep timeout_batch_sem timeout_batch_mutex; do
+  for w in 1 8 16 32; do
+    hrt_qual_record benchmark "DWT $family $w" PASS "" "" ""
+  done
+done
+hrt_qual_count
+(( PROBE_PASS == 1 && PROBE_FAIL == 0 )) || die "grouped RT board probe"
+(( BENCHMARK_PASS == 16 && BENCHMARK_FAIL == 0 )) || die "grouped RT benchmark count"
+(( FUNCTIONAL_PASS == 0 && FUNCTIONAL_FAIL == 0 )) || die "grouped RT functional isolation"
+
 echo "STM32 qualification result accounting: PASS"
