@@ -1107,6 +1107,95 @@ static void test_timed_queue_send_rearm_preserves_deadline(void) {
                     "timed sender did not overwrite barger's item at expiry");
 }
 
+#if HARDRT_APP_MAX_TASKS >= 4 && HARDRT_MAX_PRIO >= 3 && defined(HARDRT_TEST_HOOKS)
+/* One low-priority owner holds a mutex while three priority-zero timed
+ * waiters donate priority to it. One tick must expire all three and
+ * withdraw inheritance before any waiter reports TIMEOUT. */
+static uint32_t g_pi_batch_stacks[4][STACK_WORDS];
+static volatile int g_pi_batch_owner = -1;
+static volatile int g_pi_batch_before = -1;
+static volatile int g_pi_batch_after = -1;
+static volatile int g_pi_batch_timeouts = 0;
+static volatile int g_pi_batch_count_before = -1;
+
+static void pi_batch_waiter(void *arg) {
+    (void)arg;
+    const hrt_wait_result_t result =
+        hrt_mutex_lock_until(&g_mutex, hrt_tick_now() + 1u);
+    if (result != HRT_WAIT_TIMEOUT) {
+        ++g_capacity_failures;
+    }
+    ++g_pi_batch_timeouts;
+    if (g_pi_batch_timeouts == 3) {
+        g_pi_batch_after = (int)hrt__test_task_effective_priority(
+            g_pi_batch_owner);
+        stop_from_task();
+    } else {
+        hrt_yield();
+    }
+}
+
+static void pi_batch_owner(void *arg) {
+    (void)arg;
+    g_pi_batch_owner = hrt__get_current();
+    T_ASSERT_EQ_INT(0, hrt_mutex_lock(&g_mutex),
+                    "batch owner acquired mutex before waiters");
+    const hrt_task_attr_t waiter = {
+        .priority = HRT_PRIO0, .timeslice = 0u
+    };
+    for (int i = 0; i < 3; ++i) {
+        T_ASSERT_TRUE(
+            hrt_create_task(pi_batch_waiter, NULL,
+                            g_pi_batch_stacks[i], STACK_WORDS, &waiter) >= 0,
+            "created high-priority timed PI batch waiter");
+        /* Donation boosts the owner to priority zero, so later created
+         * peers need an explicit scheduling point to enter their waits. */
+        hrt_yield();
+    }
+    g_pi_batch_count_before = g_mutex.count_wait;
+    g_pi_batch_before = (int)hrt__test_task_effective_priority(
+        g_pi_batch_owner);
+    hrt_tick_from_isr();
+    hrt_yield();
+}
+
+static void test_simultaneous_mutex_pi_withdrawal(void) {
+    hrt__test_reset_scheduler_state();
+    reset_fixture();
+    g_pi_batch_owner = -1;
+    g_pi_batch_before = -1;
+    g_pi_batch_after = -1;
+    g_pi_batch_timeouts = 0;
+    const hrt_config_t cfg = external_cfg(HRT_SCHED_PRIORITY);
+    T_ASSERT_EQ_INT(HRT_OK, hrt_init(&cfg),
+                    "init simultaneous mutex-PI timeout regression");
+    const hrt_task_attr_t owner = {
+        .priority = HRT_PRIO2, .timeslice = 0u
+    };
+    T_ASSERT_TRUE(hrt_create_task(pi_batch_owner, NULL,
+                                  g_pi_batch_stacks[3], STACK_WORDS, &owner) >= 0,
+                  "created low-priority PI owner");
+    hrt_start();
+
+    T_ASSERT_EQ_INT(3, g_pi_batch_count_before,
+                    "all three mutex waiters blocked at tick boundary");
+    T_ASSERT_EQ_INT(0, g_pi_batch_before,
+                    "owner inherited priority zero before batch");
+    T_ASSERT_EQ_INT(3, g_pi_batch_timeouts,
+                    "one tick expired every contended mutex waiter");
+    T_ASSERT_EQ_INT(2, g_pi_batch_after,
+                    "owner returned to base priority after all withdrawals");
+    T_ASSERT_EQ_INT(0, g_mutex.count_wait,
+                    "no stale mutex waiters after batch");
+    T_ASSERT_EQ_INT(g_pi_batch_owner, g_mutex.owner,
+                    "owner still holds mutex after waiter expiries");
+    T_ASSERT_EQ_UINT(1u, hrt_tick_now(),
+                     "all mutex waiters expired on precisely one tick");
+    T_ASSERT_EQ_INT(0, g_capacity_failures,
+                    "all timed mutex waiters observed TIMEOUT");
+}
+#endif
+
 static void internal_tick_sem_waiter(void *arg) {
     (void)arg;
     const hrt_tick_t deadline = hrt_tick_now() + 3u;
@@ -1165,6 +1254,9 @@ static const test_case_t CASES[] = {
     {"IPC timeout: timed queue send rearms after barging", test_timed_queue_send_rearms_after_barging},
     {"IPC timeout: timed queue receive rearm preserves deadline", test_timed_queue_receive_rearm_preserves_deadline},
     {"IPC timeout: timed queue send rearm preserves deadline", test_timed_queue_send_rearm_preserves_deadline},
+#if HARDRT_APP_MAX_TASKS >= 4 && HARDRT_MAX_PRIO >= 3 && defined(HARDRT_TEST_HOOKS)
+    {"IPC timeout: one tick withdraws all mutex PI donations", test_simultaneous_mutex_pi_withdrawal},
+#endif
     {"IPC timeout: internal tick drives expiry", test_internal_tick_drives_ipc_timeout},
 };
 
