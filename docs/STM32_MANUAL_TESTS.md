@@ -264,17 +264,29 @@ and re-establishes the donation before the following sample.
 The diagnostic reads the private `_hrt_tcb_t` priority **only** to
 verify this controlled benchmark workload. No private TCB layout is
 exposed through the public HardRT headers or installed application
-API. The mutex test samples the **timeout/withdrawal path** in the
-tick handler, not the cost of each individual task's preceding
-`hrt_mutex_lock_until` donation when re-arming. The prior
-contended handoff benchmark covers a different path.
+API. A second diagnostic-only profile in `src/core/hardrt_mutex.c`
+samples the DWT cycle count of each **individual
+`propagate_locked(owner)` call** during timed lock donation, and
+during the timeout callback's withdrawal. This isolates PI propagation
+bookkeeping, but **not** the entire `hrt_mutex_lock_until` task-side
+critical section or owner dispatch/tenure. The prior contended
+handoff benchmark covers a different path.
 
 Each of the four physical images emits the two paired DWT metrics
 `tick_expiry_critical_interior` and
-`tick_expiry_basepri_raise_restore_bracket` in the 8-row CSV.
-GDB/CSV accepts only complete counts and ranges, initial/restored
-BASEPRI=0, K * samples timeouts, final tick equal to samples, and
-owner priority **0→2** in mutex mode (or **2→2** in semaphore mode).
+`tick_expiry_basepri_raise_restore_bracket`. The semaphore mode
+produces **8 CSV rows** for 4 images. The mutex mode additionally
+emits per-propagation `mutex_pi_donation_propagation` and
+`mutex_pi_timeout_withdrawal_propagation` metrics, yielding **16
+CSV rows** for 4 images.
+
+The mutex donor profiler must observe exactly `K * (samples + 1)`
+donation calls (initial arming and re-arm after every tick), and
+`K * samples` withdrawal calls from true timeout callbacks.
+GDB/CSV rejects mismatched counts or nonpositive/inverted DWT ranges,
+missing initial/restored BASEPRI=0, K * samples timeout wakeups,
+incorrect final tick, or owner priority **0→2** in mutex mode
+(**2→2** in semaphore mode).
 
 **Expected filtered result per mode:** board probe PASS,
 4/4 diagnostic benchmarks PASS, 0 firmware errors, 16 functional
