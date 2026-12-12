@@ -64,9 +64,9 @@ EXPECTED_SITES: dict[str, dict[str, int]] = {
         "hrt_task_notify_take_until": 2,
     },
 }
-ENTRY = re.compile(r"^\s*hrt_port_crit_enter\(\);", re.M)
+ENTRY = re.compile(r"^[ \t]*hrt_port_crit_enter\(\);", re.M)
 FUNCTION = re.compile(
-    r"^\s*(?:(?:static|inline)\s+)*"
+    r"^[ \t]*(?:(?:static|inline)\s+)*"
     r"(?:int|void|uint32_t|uint8_t|hrt_wait_result_t|hrt_delay_result_t|"
     r"hrt_event_bits_t|hrt_policy_t|hrt_tick_t)\s+"
     r"([A-Za-z_][A-Za-z_0-9]*)\s*\([^;{}]*\)\s*\{",
