@@ -274,6 +274,69 @@ def parse_event_timed(run: Path, source_sha: str,
     return rows
 
 
+
+def parse_timeout_batch(run: Path, source_sha: str,
+                        target_samples: int,
+                        mutex: bool) -> list[dict[str, str | int]]:
+    """One exact 1/8/16/32 software-tick expiry matrix, two DWT windows."""
+    rows: list[dict[str, str | int]] = []
+    primitive = "mutex" if mutex else "sem"
+    for expected in EVENT_TIMED_WAITERS:
+        path = run / "raw" / f"timeout_batch_{primitive}_{expected}_gdb.log"
+        if not path.is_file():
+            raise ValueError(f"{path.name}: missing batch expiry evidence")
+        data = path.read_text(encoding="utf-8", errors="replace")
+        if len(re.findall(r"^RESULT: PASS$", data, re.M)) != 1:
+            raise ValueError(f"{path.name}: missing unique PASS")
+        hz = int(field(data, r"^SystemCoreClock=(\d+) Hz$", "batch clock"))
+        meta = re.search(
+            r"^timeout_batch_mutex=(\d+) waiters=(\d+) "
+            r"samples=(\d+) error=(\d+)$", data, re.M)
+        counts = re.search(
+            r"^timeout_batch_irqs=(\d+) wakes=(\d+) rearmed=(\d+) "
+            r"tick=(\d+) owner_id=(\d+)$", data, re.M)
+        inside = re.search(
+            r"^timeout_batch_masked=min=(\d+) avg=(\d+) max=(\d+) "
+            r"cycles profiled=(\d+)$", data, re.M)
+        bracket = re.search(
+            r"^timeout_batch_bracket=min=(\d+) avg=(\d+) max=(\d+) "
+            r"cycles profiled=(\d+)$", data, re.M)
+        masks = re.search(
+            r"^timeout_batch_basepri_pre=(\d+) restored=(\d+)$",
+            data, re.M)
+        pi = re.search(
+            r"^timeout_batch_owner_prio_pre=(\d+) post=(\d+)$",
+            data, re.M)
+        if any(record is None for record in
+               (meta, counts, inside, bracket, masks, pi)):
+            raise ValueError(f"{path.name}: incomplete batch expiry schema")
+        mode, waiters, samples, err = (int(x) for x in meta.groups())
+        irqs, wakes, rearmed, tick, owner = (
+            int(x) for x in counts.groups())
+        lo, avg, hi, count = (int(x) for x in inside.groups())
+        blo, bavg, bhi, bcount = (int(x) for x in bracket.groups())
+        before, restored = (int(x) for x in masks.groups())
+        pi_before, pi_after = (int(x) for x in pi.groups())
+        if (mode != int(mutex) or waiters != expected or
+                samples != target_samples or err != 0 or
+                irqs != samples or wakes != waiters * samples or
+                rearmed != waiters or tick != samples or
+                owner > waiters or count != samples or bcount != samples or
+                lo == 0 or lo > avg or avg > hi or
+                blo < lo or bavg < avg or bhi < hi or
+                blo > bavg or bavg > bhi or
+                before != 0 or restored != 0 or
+                pi_before != (0 if mutex else 2) or pi_after != 2):
+            raise ValueError(f"{path.name}: count/mask/PI or bracket mismatch")
+        case = f"timeout_batch_{primitive}_{expected}"
+        source = str(path.relative_to(run))
+        rows.append(row(case, "tick_expiry_critical_interior",
+                        "crit", source_sha, hz, samples, lo, avg, hi, source))
+        rows.append(row(case, "tick_expiry_basepri_raise_restore_bracket",
+                        "crit", source_sha, hz, samples, blo, bavg, bhi, source))
+    return rows
+
+
 def parse_standard_timing(run: Path, source_sha: str,
                           target_samples: int) -> list[dict[str, str | int]]:
     raw = run / "raw"
@@ -314,6 +377,12 @@ def export(run: Path, output: Path, source_sha: str,
     elif mode == "event-timed-deep":
         results.extend(parse_event_timed(run, source_sha, target_samples,
                                          adverse=True))
+    elif mode == "timeout-batch-sem":
+        results.extend(parse_timeout_batch(run, source_sha, target_samples,
+                                           mutex=False))
+    elif mode == "timeout-batch-mutex":
+        results.extend(parse_timeout_batch(run, source_sha, target_samples,
+                                           mutex=True))
     else:
         results.extend(parse_standard_timing(run, source_sha, target_samples))
     if mode != "functional" and not results:
@@ -524,6 +593,52 @@ def self_test() -> None:
             raise AssertionError("bracket shorter than interior accepted")
         for w in EVENT_TIMED_WAITERS:
             (raw / f"event_timed_deep_{w}_gdb.log").unlink()
+        # Genuine K timeout expiries, unlike event satisfaction. PI mode
+        # records owner priority donation=0 and withdrawal=2 per tick.
+        for primitive, pi_before in (("sem", 2), ("mutex", 0)):
+            mode_value = int(primitive == "mutex")
+            for w in EVENT_TIMED_WAITERS:
+                (raw / f"timeout_batch_{primitive}_{w}_gdb.log").write_text(
+                    "SystemCoreClock=64000000 Hz\n"
+                    f"timeout_batch_mutex={mode_value} waiters={w} samples=8 error=0\n"
+                    f"timeout_batch_irqs=8 wakes={w * 8} rearmed={w} "
+                    "tick=8 owner_id=0\n"
+                    "timeout_batch_masked=min=100 avg=120 max=140 cycles profiled=8\n"
+                    "timeout_batch_bracket=min=108 avg=128 max=148 cycles profiled=8\n"
+                    "timeout_batch_basepri_pre=0 restored=0\n"
+                    f"timeout_batch_owner_prio_pre={pi_before} post=2\n"
+                    "RESULT: PASS\n", encoding="utf-8")
+            output = run / f"timeout_batch_{primitive}_cli.csv"
+            cli = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()),
+                 "--run-dir", str(run), "--output", str(output),
+                 "--source-sha", "abc", "--samples", "8",
+                 "--mode", f"timeout-batch-{primitive}"],
+                check=False, capture_output=True, text=True,
+            )
+            assert cli.returncode == 0, cli.stderr
+            with output.open(newline="", encoding="utf-8") as file:
+                rows = list(csv.DictReader(file))
+            assert len(rows) == 8
+            assert {x["case"] for x in rows} == {
+                f"timeout_batch_{primitive}_{w}" for w in EVENT_TIMED_WAITERS}
+            assert {x["metric"] for x in rows} == {
+                "tick_expiry_critical_interior",
+                "tick_expiry_basepri_raise_restore_bracket"}
+            target = raw / f"timeout_batch_{primitive}_32_gdb.log"
+            good = target.read_text(encoding="utf-8")
+            target.write_text(
+                good.replace(f"wakes={32 * 8}", "wakes=255"),
+                encoding="utf-8")
+            try:
+                export(run, output, "abc", 8,
+                       f"timeout-batch-{primitive}")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("incorrect timeout batch wake count accepted")
+            for w in EVENT_TIMED_WAITERS:
+                (raw / f"timeout_batch_{primitive}_{w}_gdb.log").unlink()
         (raw / "timing_yield_switch_gdb.log").write_text("RESULT: FAIL\n")
         try:
             export(run, output, "abc", 8, "benchmark")
@@ -539,7 +654,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--samples", type=int)
-    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking", "event-timed", "event-timed-deep"),
+    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking", "event-timed", "event-timed-deep", "timeout-batch-sem", "timeout-batch-mutex"),
                         default="all")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
