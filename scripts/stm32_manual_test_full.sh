@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/stm32_qualification_results.sh
+source "$ROOT_DIR/scripts/stm32_qualification_results.sh"
 STM32CUBE_H7_ROOT=""
 OUTPUT_BASE="$ROOT_DIR/validation/stm32"
 TIMING_SAMPLES=10000
@@ -16,8 +18,9 @@ ONLY_MODE=""
 CLEANED_BUILD_DIRS=()
 
 FUNCTIONAL_TOTAL=16
-BENCHMARK_TOTAL=52
+BENCHMARK_TOTAL=56
 
+KINDS=()
 NAMES=()
 STATUSES=()
 CRITERIA=()
@@ -33,7 +36,7 @@ Usage:
 Modes:
   no --only            Run ALL available tests: every functional hardware validation AND every hardware benchmark.
   --only functional    Run only functional hardware validation.
-  --only benchmark     Run all hardware benchmark cases (38 historical images plus one 14-metric synchronization image).
+  --only benchmark     Run all hardware benchmark cases (39 v0.6 images plus four v0.7 timing images).
 
 The board probe is a prerequisite and is always run.
 
@@ -91,7 +94,7 @@ for n in "$TIMING_SAMPLES" "$OBSERVE_SECONDS" "$DEBUG_TIMEOUT"; do
 done
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing command: $1" >&2; exit 2; }; }
-for c in git cmake make openocd arm-none-eabi-gcc timeout tee grep sed awk; do need "$c"; done
+for c in git cmake make openocd arm-none-eabi-gcc timeout tee grep sed awk python3; do need "$c"; done
 if command -v gdb-multiarch >/dev/null 2>&1; then GDB_BIN=gdb-multiarch
 elif command -v arm-none-eabi-gdb >/dev/null 2>&1; then GDB_BIN=arm-none-eabi-gdb
 else echo "Install gdb-multiarch or arm-none-eabi-gdb" >&2; exit 2
@@ -255,7 +258,9 @@ fi
 if [[ -n "$TRACKED_STATUS" ]]; then printf '## Tracked source changes\n\n```text\n%s\n```\n\n' "$TRACKED_STATUS" >> "$REPORT"; fi
 if [[ -n "$UNTRACKED_STATUS" ]]; then printf '## Untracked workspace files\n\n```text\n%s\n```\n\n' "$UNTRACKED_STATUS" >> "$REPORT"; fi
 
-record() { NAMES+=("$1"); STATUSES+=("$2"); CRITERIA+=("$3"); EVIDENCE+=("$4"); NOTES+=("$5"); }
+record() {
+  hrt_qual_record "${6:-functional}" "$1" "$2" "$3" "$4" "$5"
+}
 
 run_logged() {
   local log="$1"; shift
@@ -393,17 +398,18 @@ timing_case() {
   elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/timing.dbg" "$prefix"; then
     status=FAIL; notes="Timing GDB run failed or timed out."
   else
-    local count target min avg max
+    local count target min avg max error
     count="$(sed -n 's/^count=\([0-9][0-9]*\)$/\1/p' "$glog" | tail -n1)"
     target="$(sed -n 's/^event_hz=[0-9][0-9]* target_samples=\([0-9][0-9]*\)$/\1/p' "$glog" | tail -n1)"
+    error="$(awk -F= '/^error=[0-9]+$/ { print $2 }' "$glog" | tail -n1)"
     read -r min avg max < <(sed -n 's/^min=\([0-9][0-9]*\) cycles, avg=\([0-9][0-9]*\) cycles (sum\/count=[0-9][0-9]*), max=\([0-9][0-9]*\) cycles$/\1 \2 \3/p' "$glog" | tail -n1) || true
-    if grep -qE 'hrt_error hit|timing example failure' "$glog" || [[ -z "$count" || -z "$target" || -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" ]] || (( count != TIMING_SAMPLES || target != TIMING_SAMPLES || min > avg || avg > max )); then
+    if ! grep -Fqx "RESULT: PASS" "$glog" || grep -qE 'hrt_error hit|timing example failure' "$glog" || [[ -z "$count" || -z "$target" || -z "$error" || -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" ]] || (( count != TIMING_SAMPLES || target != TIMING_SAMPLES || error != 0 || min > avg || avg > max )); then
       status=FAIL; notes="Automated timing acceptance failed."
     else
       notes="count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles."
     fi
   fi
-  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes"
+  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes" benchmark
 }
 
 signal_timing_case() {
@@ -442,7 +448,7 @@ signal_timing_case() {
       notes="waiters=$signal_waiters, expected_wakes/sample=$expected, observed_wakes=$observed, count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles."
     fi
   fi
-  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes"
+  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes" benchmark
 }
 
 tick_benchmark_case() {
@@ -471,13 +477,13 @@ tick_benchmark_case() {
       notes="scenario=$scenario, app_tasks=$capacity, workers=$workers, wakes=$wakes, count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles."
     fi
   fi
-  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes"
+  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes" benchmark
 }
 
 
 # The baseline synchronization image contains 14 independently verified metrics
 # but only one build/flash. Record each metric separately so partial output or
-# malformed GDB records can never pass the release 52-case qualification gate.
+# malformed GDB records can never pass the active 56-metric qualification gate.
 sync_benchmark_case() {
   local prefix=timing_sync_benchmark
   local elf="$ROOT_DIR/examples/hardrt_h755_sync_benchmark/build-cortex_m/hardrt_h755_sync_benchmark.elf"
@@ -503,7 +509,7 @@ sync_benchmark_case() {
   if [[ -n "$failure" ]]; then
     for id in "${!labels[@]}"; do
       record "DWT sync_${labels[$id]} timing" FAIL "$criterion" \
-        "raw/sync_benchmark_*.log" "$failure"
+        "raw/sync_benchmark_*.log" "$failure" benchmark
     done
     return 0
   fi
@@ -511,7 +517,7 @@ sync_benchmark_case() {
     if [[ "$id" == id ]]; then continue; fi
     record "DWT sync_${labels[$id]} timing" PASS "$criterion" \
       "raw/sync_benchmark_metrics.csv" \
-      "bytes=$bytes count=$count min=$api_min cycles, avg=$api_avg cycles, max=$api_max cycles; masked=$mask_min / $mask_avg / $mask_max cycles."
+      "bytes=$bytes count=$count min=$api_min cycles, avg=$api_avg cycles, max=$api_max cycles; masked=$mask_min / $mask_avg / $mask_max cycles." benchmark
   done < "$csv"
 }
 
@@ -682,6 +688,10 @@ run_benchmarks() {
   timing_case sem_isr_ready "DWT sem_isr_ready timing"
   timing_case ready_to_task "DWT ready_to_task timing"
   timing_case scheduler_decision "DWT scheduler_decision timing"
+  timing_case yield_switch "DWT same-priority yield-to-peer latency"
+  timing_case ready_selection "DWT isolated READY-selection latency"
+  timing_case sem_task_handoff "DWT semaphore task-to-task handoff"
+  timing_case mutex_pi_handoff "DWT contended mutex PI handoff"
 
   signal_timing_case event_isr_to_task 1
   signal_timing_case notify_isr_to_task 1
@@ -714,9 +724,9 @@ run_all_tests() {
 PROBE="$RAW/00_probe.log"
 echo; echo "Checking ST-Link/OpenOCD target connection..."
 if ! run_logged "$PROBE" openocd -s "$OPENOCD_SCRIPTS" -f "$ROOT_DIR/scripts/openocd_h755.cfg" -c "init; targets; shutdown"; then
-  record "Board probe" FAIL "OpenOCD connects to STM32H755 before qualification." "raw/00_probe.log" "Probe failed; remaining tests skipped."
+  record "Board probe" FAIL "OpenOCD connects to STM32H755 before qualification." "raw/00_probe.log" "Probe failed; remaining tests skipped." probe
 else
-  record "Board probe" PASS "OpenOCD connects to STM32H755 before qualification." "raw/00_probe.log" ""
+  record "Board probe" PASS "OpenOCD connects to STM32H755 before qualification." "raw/00_probe.log" "" probe
   case "$ONLY_MODE" in
     functional) run_functional_matrix ;;
     benchmark) run_benchmarks ;;
@@ -724,24 +734,8 @@ else
   esac
 fi
 
-PROBE_PASS=0
-PROBE_FAIL=0
-FUNCTIONAL_PASS=0
-FUNCTIONAL_FAIL=0
-BENCHMARK_PASS=0
-BENCHMARK_FAIL=0
-
-for i in "${!STATUSES[@]}"; do
-  name="${NAMES[$i]}"
-  status="${STATUSES[$i]}"
-  if [[ "$name" == "Board probe" ]]; then
-    [[ "$status" == PASS ]] && ((PROBE_PASS+=1)) || ((PROBE_FAIL+=1))
-  elif [[ "$name" == "DWT "*" timing" ]]; then
-    [[ "$status" == PASS ]] && ((BENCHMARK_PASS+=1)) || ((BENCHMARK_FAIL+=1))
-  else
-    [[ "$status" == PASS ]] && ((FUNCTIONAL_PASS+=1)) || ((FUNCTIONAL_FAIL+=1))
-  fi
-done
+# Record types are explicit; display names have no effect on qualification.
+hrt_qual_count
 
 if [[ "$ONLY_MODE" == "benchmark" ]]; then
   FUNCTIONAL_NOT_RUN=$FUNCTIONAL_TOTAL
@@ -757,7 +751,24 @@ else
   (( BENCHMARK_NOT_RUN < 0 )) && BENCHMARK_NOT_RUN=0
 fi
 
-RUN_FAIL=$((PROBE_FAIL + FUNCTIONAL_FAIL + BENCHMARK_FAIL))
+# Generate a reproducible, machine-readable CSV for this exact source SHA.
+# It is an on-demand derivative of the local run, not tracked historical data.
+TIMING_CSV="$RUN_DIR/timing_metrics.csv"
+EXPORT_FAILED=0
+if ! python3 "$ROOT_DIR/scripts/summarize_stm32_timing.py" \
+     --run-dir "$RUN_DIR" --output "$TIMING_CSV" \
+     --source-sha "$SHA" --samples "$TIMING_SAMPLES" \
+     --mode "${ONLY_MODE:-all}"; then
+  EXPORT_FAILED=1
+fi
+# A malformed/overpopulated matrix must fail rather than clamp to 0 NOT RUN.
+COUNT_MISMATCH=0
+if (( PROBE_PASS + PROBE_FAIL != 1 ||
+      FUNCTIONAL_PASS + FUNCTIONAL_FAIL > FUNCTIONAL_TOTAL ||
+      BENCHMARK_PASS + BENCHMARK_FAIL > BENCHMARK_TOTAL )); then
+  COUNT_MISMATCH=1
+fi
+RUN_FAIL=$((PROBE_FAIL + FUNCTIONAL_FAIL + BENCHMARK_FAIL + EXPORT_FAILED + COUNT_MISMATCH))
 
 {
   echo "## Test results"; echo
@@ -770,6 +781,19 @@ RUN_FAIL=$((PROBE_FAIL + FUNCTIONAL_FAIL + BENCHMARK_FAIL))
 } >> "$REPORT"
 
 append_switch_breakdown_report
+
+{
+  echo
+  echo "## Reproducible timing data"
+  echo
+  if (( EXPORT_FAILED == 0 )); then
+    echo "- Machine-readable observed DWT measurements: \`timing_metrics.csv\`"
+    echo "- Regeneration source: this run's local \`raw/\` GDB/CSV outputs"
+    echo "- Results are measured configuration-specific evidence, **not WCET bounds**."
+  else
+    echo "- Timing CSV generation: **FAIL** (malformed or missing records)."
+  fi
+} >> "$REPORT"
 
 {
   echo; echo "## Qualification verdict"; echo
@@ -821,8 +845,8 @@ for i in "${!NAMES[@]}"; do printf '%-44s %s\n' "${NAMES[$i]}" "${STATUSES[$i]}"
 echo
 echo "Benchmark timing (cycles, min / avg / max):"
 for i in "${!NAMES[@]}"; do
-  case "${NAMES[$i]}" in
-    "DWT "*" timing")
+  case "${KINDS[$i]}" in
+    benchmark)
       min="$(sed -n 's/.*min=\([0-9][0-9]*\) cycles.*/\1/p' <<< "${NOTES[$i]}")"
       avg="$(sed -n 's/.*avg=\([0-9][0-9]*\) cycles.*/\1/p' <<< "${NOTES[$i]}")"
       max="$(sed -n 's/.*max=\([0-9][0-9]*\) cycles.*/\1/p' <<< "${NOTES[$i]}")"
@@ -872,6 +896,7 @@ esac
 
 echo "Overall    : $OVERALL"
 echo "Report     : $REPORT"
+echo "Timing CSV : $TIMING_CSV"
 echo "Raw logs   : $RAW"
 if [[ -z "$ONLY_MODE" ]]; then
   echo "Release evidence: retain this full run; package it with:"
