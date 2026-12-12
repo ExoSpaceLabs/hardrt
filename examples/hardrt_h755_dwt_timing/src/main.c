@@ -52,6 +52,13 @@ typedef struct {
     uint32_t irq_tail_to_pendsv_min;
     uint32_t irq_tail_to_pendsv_avg;
     uint32_t irq_tail_to_pendsv_max;
+
+    /* Diagnostic higher-priority IRQ A/B comparison (append-only ABI). */
+    uint32_t hp_irq_count;
+    uint32_t hp_work_iterations;
+    uint32_t hp_irq_min_cycles;
+    uint32_t hp_irq_avg_cycles;
+    uint32_t hp_irq_max_cycles;
 } hrt_timing_result_t;
 
 _Static_assert(offsetof(hrt_timing_result_t, case_id) == 0u, "timing result ABI");
@@ -62,7 +69,9 @@ _Static_assert(offsetof(hrt_timing_result_t, pendsv_save_min) == 52u, "timing br
 _Static_assert(offsetof(hrt_timing_result_t, signal_waiters) == 100u, "signal timing ABI");
 _Static_assert(offsetof(hrt_timing_result_t, irq_tail_to_pendsv_min) == 112u,
                "irq-to-PendSV timing ABI");
-_Static_assert(sizeof(hrt_timing_result_t) == 124u, "v0.7 timing ABI");
+_Static_assert(offsetof(hrt_timing_result_t, hp_irq_count) == 124u,
+               "IRQ interference timing ABI");
+_Static_assert(sizeof(hrt_timing_result_t) == 144u, "v0.7 timing ABI");
 
 volatile hrt_timing_stats_t g_timing_stats;
 volatile uint32_t g_timing_start_cycles = 0;
@@ -91,6 +100,11 @@ static volatile hrt_timing_stats_t g_pendsv_restore_stats;
 static volatile hrt_timing_stats_t g_pendsv_software_stats;
 static volatile hrt_timing_stats_t g_pendsv_to_task_stats;
 static volatile hrt_timing_stats_t g_irq_tail_to_pendsv_stats;
+static volatile hrt_timing_stats_t g_hp_irq_stats;
+static volatile uint32_t g_hp_irq_count = 0u;
+static volatile uint32_t g_hp_irq_sink = 0u;
+
+#define HP_IRQ_WORK_ITERATIONS 128u
 
 static volatile uint32_t tim2_psc_dbg = 0;
 static volatile uint32_t tim2_arr_dbg = 0;
@@ -195,6 +209,18 @@ static void timing_finish(void) {
         g_example_error = 92u;
     }
 #endif
+#if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
+    if (g_hp_irq_count != g_timing_stats.count ||
+        g_hp_irq_stats.count != g_timing_stats.count ||
+        g_hp_irq_stats.min > g_hp_irq_stats.avg ||
+        g_hp_irq_stats.avg > g_hp_irq_stats.max) {
+        g_example_error = 111u;
+    }
+#elif HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_BASELINE
+    if (g_hp_irq_count != 0u || g_hp_irq_stats.count != 0u) {
+        g_example_error = 112u;
+    }
+#endif
     g_timing_result.error = g_example_error;
 
 #if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_SCHEDULER_DECISION
@@ -245,6 +271,19 @@ static void timing_finish(void) {
     g_timing_result.irq_tail_to_pendsv_max = 0u;
 #endif
 
+    g_timing_result.hp_irq_count = g_hp_irq_count;
+#if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
+    g_timing_result.hp_work_iterations = HP_IRQ_WORK_ITERATIONS;
+    g_timing_result.hp_irq_min_cycles = g_hp_irq_stats.min;
+    g_timing_result.hp_irq_avg_cycles = g_hp_irq_stats.avg;
+    g_timing_result.hp_irq_max_cycles = g_hp_irq_stats.max;
+#else
+    g_timing_result.hp_work_iterations = 0u;
+    g_timing_result.hp_irq_min_cycles = 0u;
+    g_timing_result.hp_irq_avg_cycles = 0u;
+    g_timing_result.hp_irq_max_cycles = 0u;
+#endif
+
     timing_target_reached(&g_timing_result);
 }
 
@@ -286,6 +325,13 @@ static void tim2_init_event(uint32_t hz) {
     NVIC_SetPriority(TIM2_IRQn, 12);
     NVIC_ClearPendingIRQ(TIM2_IRQn);
     NVIC_DisableIRQ(TIM2_IRQn);
+#if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
+    /* Artificially pended priority-5 TIM3 IRQ, not a TIM3 peripheral event.
+       The handler makes no HardRT call and may preempt priority-12 TIM2. */
+    NVIC_SetPriority(TIM3_IRQn, 5u);
+    NVIC_ClearPendingIRQ(TIM3_IRQn);
+    NVIC_EnableIRQ(TIM3_IRQn);
+#endif
 }
 
 static void tim2_arm_one_shot(void) {
@@ -297,6 +343,21 @@ static void tim2_arm_one_shot(void) {
     TIM2->CR1 |= TIM_CR1_CEN;
 }
 
+#if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
+void TIM3_IRQHandler(void) {
+    const uint32_t start = cycles_now();
+    uint32_t value = g_hp_irq_sink;
+    for (uint32_t i = 0u; i < HP_IRQ_WORK_ITERATIONS; ++i) {
+        value = (value << 1u) ^ (value >> 7u) ^ i;
+        __asm volatile("" : "+r"(value) :: "memory");
+    }
+    g_hp_irq_sink = value;
+    const uint32_t elapsed = cycles_now() - start;
+    hrt_timing_stats_record(&g_hp_irq_stats, elapsed);
+    g_hp_irq_count++;
+}
+#endif
+
 void TIM2_IRQHandler(void) {
     if ((TIM2->SR & TIM_SR_UIF) == 0u) return;
 
@@ -306,7 +367,21 @@ void TIM2_IRQHandler(void) {
 
     if (g_timing_stats.count >= g_timing_target_samples) return;
 
-#if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_EVENT_TO_TASK
+#if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_BASELINE || \
+    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
+    g_timing_start_cycles = cycles_now();
+    g_latency_armed = 1u;
+#if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
+    const uint32_t before = g_hp_irq_count;
+    NVIC_SetPendingIRQ(TIM3_IRQn);
+    __DSB();
+    __ISB();
+    if (g_hp_irq_count != before + 1u) g_example_error = 109u;
+#endif
+    int should_switch = 0;
+    if (hrt_sem_give_from_isr(&g_event_sem, &should_switch) != 0 ||
+        should_switch == 0) g_example_error = 110u;
+#elif HRT_TIMING_CASE_ID == HRT_TIMING_CASE_EVENT_TO_TASK
     g_timing_start_cycles = cycles_now();
     g_latency_armed = 1u;
     int should_switch = 0;
@@ -400,7 +475,9 @@ static void latency_task(void *arg) {
 
 #if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_EVENT_TO_TASK || \
     HRT_TIMING_CASE_ID == HRT_TIMING_CASE_EVENT_ISR_TO_TASK || \
-    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_NOTIFY_ISR_TO_TASK
+    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_NOTIFY_ISR_TO_TASK || \
+    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_BASELINE || \
+    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
         if (g_latency_armed != 0u) {
             const uint32_t end = cycles_now();
             g_latency_armed = 0u;
@@ -615,6 +692,7 @@ int main(void) {
     stats_init(&g_pendsv_software_stats);
     stats_init(&g_pendsv_to_task_stats);
     stats_init(&g_irq_tail_to_pendsv_stats);
+    stats_init(&g_hp_irq_stats);
     hrt_sem_init(&g_event_sem, 0);
     hrt_sem_init(&g_handoff_gate, 0);
     hrt_mutex_init(&g_handoff_mutex);
@@ -627,7 +705,9 @@ int main(void) {
         .core_hz = SystemCoreClock,
 #if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_YIELD_SWITCH || \
     HRT_TIMING_CASE_ID == HRT_TIMING_CASE_SEM_TASK_HANDOFF || \
-    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_MUTEX_PI_HANDOFF
+    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_MUTEX_PI_HANDOFF || \
+    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_BASELINE || \
+    HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
         /* No periodic tick: exclude intentional timer interference from the
            baseline yield-to-peer handoff sample. */
         .tick_src = HRT_TICK_EXTERNAL
