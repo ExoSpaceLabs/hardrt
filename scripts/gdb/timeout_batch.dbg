@@ -1,0 +1,68 @@
+# H755 synthetic same-tick timeout batch, normal sem / contended PI mutex.
+# One software-pended TIM2 IRQ drives K expiries and records paired
+# DWT BASEPRI interior and raise/restore bracketing samples. NOT WCET.
+set confirm off
+set pagination off
+set print pretty on
+set mem inaccessible-by-default off
+
+target extended-remote :3333
+monitor arm semihosting disable
+monitor reset halt
+
+break hrt_error
+commands
+  silent
+  printf "\n*** hrt_error hit ***\n"
+  bt
+  detach
+  quit
+end
+
+break *batch_timeout_emit
+commands
+  silent
+  set $p = (unsigned int)$r0
+  set $error = *(unsigned int*)($p + 0)
+  set $hz = *(unsigned int*)($p + 4)
+  set $waiters = *(unsigned int*)($p + 8)
+  set $samples = *(unsigned int*)($p + 12)
+  set $mutex = *(unsigned int*)($p + 16)
+  set $irqs = *(unsigned int*)($p + 20)
+  set $wakes = *(unsigned int*)($p + 24)
+  set $rearmed = *(unsigned int*)($p + 28)
+  set $owner_id = *(unsigned int*)($p + 32)
+  set $tick = *(unsigned int*)($p + 36)
+  set $min = *(unsigned int*)($p + 40)
+  set $avg = *(unsigned int*)($p + 44)
+  set $max = *(unsigned int*)($p + 48)
+  set $bmin = *(unsigned int*)($p + 52)
+  set $bavg = *(unsigned int*)($p + 56)
+  set $bmax = *(unsigned int*)($p + 60)
+  set $count = *(unsigned int*)($p + 64)
+  set $bcount = *(unsigned int*)($p + 68)
+  set $before = *(unsigned int*)($p + 72)
+  set $restored = *(unsigned int*)($p + 76)
+  set $pi_before = *(unsigned int*)($p + 80)
+  set $pi_after = *(unsigned int*)($p + 84)
+
+  printf "\n[TIMED TIMEOUT BATCH]\n"
+  printf "SystemCoreClock=%u Hz\n", $hz
+  printf "timeout_batch_mutex=%u waiters=%u samples=%u error=%u\n", $mutex, $waiters, $samples, $error
+  printf "timeout_batch_irqs=%u wakes=%u rearmed=%u tick=%u owner_id=%u\n", $irqs, $wakes, $rearmed, $tick, $owner_id
+  printf "timeout_batch_masked=min=%u avg=%u max=%u cycles profiled=%u\n", $min, $avg, $max, $count
+  printf "timeout_batch_bracket=min=%u avg=%u max=%u cycles profiled=%u\n", $bmin, $bavg, $bmax, $bcount
+  printf "timeout_batch_basepri_pre=%u restored=%u\n", $before, $restored
+  printf "timeout_batch_owner_prio_pre=%u post=%u\n", $pi_before, $pi_after
+  printf "NOTE: software NVIC tick, no real TIM peripheral. Instrumented DWT critical interior and inclusive BASEPRI bracket, NOT WCET.\n"
+
+  if $error == 0 && $hz > 0 && ($waiters == 1 || $waiters == 8 || $waiters == 16 || $waiters == 32) && ($mutex == 0 || $mutex == 1) && $samples > 0 && $irqs == $samples && $wakes == $waiters * $samples && $rearmed == $waiters && $tick == $samples && $owner_id <= $waiters && $count == $samples && $bcount == $samples && $min > 0 && $min <= $avg && $avg <= $max && $bmin >= $min && $bavg >= $avg && $bmax >= $max && $bmin <= $bavg && $bavg <= $bmax && $before == 0 && $restored == 0 && (($mutex == 0 && $pi_before == 2) || ($mutex == 1 && $pi_before == 0)) && $pi_after == 2
+    printf "RESULT: PASS\n"
+  else
+    printf "RESULT: FAIL (error=%u)\n", $error
+  end
+  detach
+  quit
+end
+
+continue
