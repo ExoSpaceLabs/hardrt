@@ -239,12 +239,20 @@ def parse_event_timed(run: Path, source_sha: str,
         triple = re.search(
             r"^event_timed_masked=min=(\d+) avg=(\d+) max=(\d+) cycles$",
             data, re.M)
-        if meta is None or counts is None or triple is None:
-            raise ValueError(f"{path.name}: invalid timed-event mask schema")
+        bracket = re.search(
+            r"^event_timed_bracket=min=(\d+) avg=(\d+) max=(\d+) "
+            r"cycles profiled=(\d+)$", data, re.M)
+        masks = re.search(
+            r"^event_timed_basepri_pre=(\d+) restored=(\d+)$", data, re.M)
+        if (meta is None or counts is None or triple is None or
+                bracket is None or masks is None):
+            raise ValueError(f"{path.name}: invalid timed-event mask/bracket schema")
         waiters, samples, error = (int(x) for x in meta.groups())
         irqs, wakes, rearmed, bits, profiled = (
             int(x) for x in counts.groups())
         lo, avg, hi = (int(x) for x in triple.groups())
+        blo, bavg, bhi, bcount = (int(x) for x in bracket.groups())
+        pre_mask, restored_mask = (int(x) for x in masks.groups())
         order = re.search(r"^event_timed_adverse_order=(\d+)$", data, re.M)
         if ((adverse and (order is None or order.group(1) != "1")) or
                 (not adverse and order is not None and order.group(1) != "0")):
@@ -252,12 +260,17 @@ def parse_event_timed(run: Path, source_sha: str,
         if (waiters != expected or samples != target_samples or error != 0 or
                 irqs != samples or wakes != waiters * samples or
                 rearmed != waiters or bits != 0 or profiled != samples or
-                lo == 0):
-            raise ValueError(f"{path.name}: timed-waiter or DWT count mismatch")
+                bcount != samples or pre_mask != 0 or restored_mask != 0 or
+                lo == 0 or blo < lo or bavg < avg or bhi < hi or
+                blo > bavg or bavg > bhi):
+            raise ValueError(f"{path.name}: timed-waiter or paired DWT bracket count mismatch")
+        source = str(path.relative_to(run))
         rows.append(row(f"{prefix}_{expected}",
                         "event_set_isr_critical_interior",
-                        "crit", source_sha, hz, samples, lo, avg, hi,
-                        str(path.relative_to(run))))
+                        "crit", source_sha, hz, samples, lo, avg, hi, source))
+        rows.append(row(f"{prefix}_{expected}",
+                        "event_set_isr_basepri_raise_restore_bracket",
+                        "crit", source_sha, hz, samples, blo, bavg, bhi, source))
     return rows
 
 
@@ -420,6 +433,8 @@ def self_test() -> None:
                 f"event_timed_irqs=8 wakes={w * 8} rearmed_waiters={w} "
                 "event_bits=0 profiled=8\n"
                 f"event_timed_masked=min=100 avg=120 max=140 cycles\n"
+                f"event_timed_bracket=min=108 avg=128 max=148 cycles profiled=8\n"
+                f"event_timed_basepri_pre=0 restored=0\n"
                 "RESULT: PASS\n", encoding="utf-8")
         cli_output = run / "event_timed_cli.csv"
         cli = subprocess.run(
@@ -432,10 +447,13 @@ def self_test() -> None:
         assert cli.returncode == 0, cli.stderr
         with cli_output.open(newline="", encoding="utf-8") as file:
             csv_rows = list(csv.DictReader(file))
-        assert len(csv_rows) == 4
+        assert len(csv_rows) == 8
         assert {item["case"] for item in csv_rows} == {
             "event_timed_1", "event_timed_8", "event_timed_16",
             "event_timed_32"}
+        assert {item["metric"] for item in csv_rows} == {
+            "event_set_isr_critical_interior",
+            "event_set_isr_basepri_raise_restore_bracket"}
         (raw / "event_timed_32_gdb.log").write_text(
             (raw / "event_timed_32_gdb.log").read_text(
                 encoding="utf-8").replace("wakes=256", "wakes=255"),
@@ -470,10 +488,13 @@ def self_test() -> None:
         assert cli.returncode == 0, cli.stderr
         with cli_output.open(newline="", encoding="utf-8") as file:
             csv_rows = list(csv.DictReader(file))
-        assert len(csv_rows) == 4
+        assert len(csv_rows) == 8
         assert {item["case"] for item in csv_rows} == {
             "event_timed_deep_1", "event_timed_deep_8",
             "event_timed_deep_16", "event_timed_deep_32"}
+        assert {item["metric"] for item in csv_rows} == {
+            "event_set_isr_critical_interior",
+            "event_set_isr_basepri_raise_restore_bracket"}
         (raw / "event_timed_deep_32_gdb.log").write_text(
             (raw / "event_timed_deep_32_gdb.log").read_text(
                 encoding="utf-8").replace("event_timed_adverse_order=1",
@@ -485,6 +506,20 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("incorrect deep-unlink ordering accepted")
+        # A PASS marker is insufficient: an impossible bracket must fail.
+        corrected = (raw / "event_timed_deep_32_gdb.log").read_text(
+            encoding="utf-8").replace("event_timed_adverse_order=0",
+                                       "event_timed_adverse_order=1")
+        (raw / "event_timed_deep_32_gdb.log").write_text(
+            corrected.replace("min=108 avg=128 max=148 cycles",
+                              "min=108 avg=110 max=148 cycles"),
+            encoding="utf-8")
+        try:
+            export(run, cli_output, "abc", 8, "event-timed-deep")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("bracket shorter than interior accepted")
         for w in EVENT_TIMED_WAITERS:
             (raw / f"event_timed_deep_{w}_gdb.log").unlink()
         (raw / "timing_yield_switch_gdb.log").write_text("RESULT: FAIL\n")
