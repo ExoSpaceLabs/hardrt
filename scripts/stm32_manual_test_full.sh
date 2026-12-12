@@ -788,7 +788,7 @@ run_basepri_masking() {
 run_timed_event_masks() {
   local order="${1:-fifo}" order_value=0 prefix_label="timed event"
   local w prefix elf glog status notes
-  local min avg max
+  local min avg max bmin bavg bmax bcount
   if [[ "$order" == adverse ]]; then
     order_value=1
     prefix_label="adverse deadline timed event"
@@ -815,21 +815,27 @@ run_timed_event_masks() {
     elif ! grep -Fqx "RESULT: PASS" "$glog" || \
          ! grep -Fqx "event_timed_waiters=$w samples=$TIMING_SAMPLES error=0" "$glog" || \
          ! grep -Fqx "event_timed_irqs=$TIMING_SAMPLES wakes=$((w * TIMING_SAMPLES)) rearmed_waiters=$w event_bits=0 profiled=$TIMING_SAMPLES" "$glog" || \
-         ! grep -Fqx "event_timed_adverse_order=$order_value" "$glog"; then
+         ! grep -Fqx "event_timed_adverse_order=$order_value" "$glog" || \
+         ! grep -Fqx "event_timed_basepri_pre=0 restored=0" "$glog"; then
       status=FAIL
       notes="Timed-event waiter/IRQ count or firmware status invalid."
     else
       read -r min avg max < <(sed -n 's/^event_timed_masked=min=\([0-9][0-9]*\) avg=\([0-9][0-9]*\) max=\([0-9][0-9]*\) cycles$/\1 \2 \3/p' "$glog" | tail -n1) || true
-      if [[ -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" ]] || \
-          (( min == 0 || min > avg || avg > max )); then
+      read -r bmin bavg bmax bcount < <(sed -n 's/^event_timed_bracket=min=\([0-9][0-9]*\) avg=\([0-9][0-9]*\) max=\([0-9][0-9]*\) cycles profiled=\([0-9][0-9]*\)$/\1 \2 \3 \4/p' "$glog" | tail -n1) || true
+      if [[ -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" || \
+            -z "${bmin:-}" || -z "${bavg:-}" || -z "${bmax:-}" || \
+            -z "${bcount:-}" ]] || \
+          (( min == 0 || min > avg || avg > max ||
+             bmin < min || bavg < avg || bmax < max ||
+             bmin > bavg || bavg > bmax || bcount != TIMING_SAMPLES )); then
         status=FAIL
-        notes="Missing or invalid critical-interior DWT range."
+        notes="Missing or inconsistent critical-interior / BASEPRI bracket DWT range."
       else
-        notes="order=$order waiters=$w samples=$TIMING_SAMPLES min/avg/max=$min/$avg/$max cycles; explicitly NOT WCET."
+        notes="order=$order waiters=$w samples=$TIMING_SAMPLES interior=$min/$avg/$max bracket=$bmin/$bavg/$bmax cycles; bracket is observed inclusive envelope, NOT WCET."
       fi
     fi
     record "DWT ${prefix_label} mass-wake, $w waiters" "$status" \
-      "Exact W timed waiters wake and rearm for each sample; one masked interval in ISR event set, valid DWT range." \
+      "Exact W timed waiters wake and rearm; one masked interval and one raise/restore DWT bracket per ISR event set; bracket >= interior with restored BASEPRI=0." \
       "raw/${prefix}_*.log" "$notes" benchmark
   done
 }
