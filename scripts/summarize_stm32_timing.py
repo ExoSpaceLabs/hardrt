@@ -213,6 +213,48 @@ def parse_masking(run: Path, source_sha: str, target_samples: int
 
 
 
+EVENT_TIMED_WAITERS = (1, 8, 16, 32)
+
+
+def parse_event_timed(run: Path, source_sha: str,
+                      target_samples: int) -> list[dict[str, str | int]]:
+    """One GDB PASS and internally consistent timed waiters per image."""
+    rows: list[dict[str, str | int]] = []
+    for expected in EVENT_TIMED_WAITERS:
+        path = run / "raw" / f"event_timed_{expected}_gdb.log"
+        if not path.is_file():
+            raise ValueError(f"missing timed-event masking evidence: {path.name}")
+        data = path.read_text(encoding="utf-8", errors="replace")
+        if len(re.findall(r"^RESULT: PASS$", data, re.M)) != 1:
+            raise ValueError(f"{path.name}: missing unique PASS")
+        hz = int(field(data, r"^SystemCoreClock=(\d+) Hz$", "clock"))
+        meta = re.search(
+            r"^event_timed_waiters=(\d+) samples=(\d+) error=(\d+)$",
+            data, re.M)
+        counts = re.search(
+            r"^event_timed_irqs=(\d+) wakes=(\d+) rearmed_waiters=(\d+) "
+            r"event_bits=(\d+) profiled=(\d+)$", data, re.M)
+        triple = re.search(
+            r"^event_timed_masked=min=(\d+) avg=(\d+) max=(\d+) cycles$",
+            data, re.M)
+        if meta is None or counts is None or triple is None:
+            raise ValueError(f"{path.name}: invalid timed-event mask schema")
+        waiters, samples, error = (int(x) for x in meta.groups())
+        irqs, wakes, rearmed, bits, profiled = (
+            int(x) for x in counts.groups())
+        lo, avg, hi = (int(x) for x in triple.groups())
+        if (waiters != expected or samples != target_samples or error != 0 or
+                irqs != samples or wakes != waiters * samples or
+                rearmed != waiters or bits != 0 or profiled != samples or
+                lo == 0):
+            raise ValueError(f"{path.name}: timed-waiter or DWT count mismatch")
+        rows.append(row(f"event_timed_{expected}",
+                        "event_set_isr_critical_interior",
+                        "crit", source_sha, hz, samples, lo, avg, hi,
+                        str(path.relative_to(run))))
+    return rows
+
+
 def parse_standard_timing(run: Path, source_sha: str,
                           target_samples: int) -> list[dict[str, str | int]]:
     raw = run / "raw"
@@ -248,6 +290,8 @@ def export(run: Path, output: Path, source_sha: str,
     results: list[dict[str, str | int]] = []
     if mode == "masking":
         results.extend(parse_masking(run, source_sha, target_samples))
+    elif mode == "event-timed":
+        results.extend(parse_event_timed(run, source_sha, target_samples))
     else:
         results.extend(parse_standard_timing(run, source_sha, target_samples))
     if mode != "functional" and not results:
@@ -359,6 +403,42 @@ def self_test() -> None:
         else:
             raise AssertionError("incorrect BASEPRI IRQ sample count accepted")
         (raw / "basepri_masking_gdb.log").unlink()
+        # Timed mass-wake export is a strict, complete 1/8/16/32 matrix.
+        for w in EVENT_TIMED_WAITERS:
+            (raw / f"event_timed_{w}_gdb.log").write_text(
+                f"SystemCoreClock=64000000 Hz\n"
+                f"event_timed_waiters={w} samples=8 error=0\n"
+                f"event_timed_irqs=8 wakes={w * 8} rearmed_waiters={w} "
+                "event_bits=0 profiled=8\n"
+                f"event_timed_masked=min=100 avg=120 max=140 cycles\n"
+                "RESULT: PASS\n", encoding="utf-8")
+        cli_output = run / "event_timed_cli.csv"
+        cli = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()),
+             "--run-dir", str(run), "--output", str(cli_output),
+             "--source-sha", "abc", "--samples", "8",
+             "--mode", "event-timed"],
+            check=False, capture_output=True, text=True,
+        )
+        assert cli.returncode == 0, cli.stderr
+        with cli_output.open(newline="", encoding="utf-8") as file:
+            csv_rows = list(csv.DictReader(file))
+        assert len(csv_rows) == 4
+        assert {item["case"] for item in csv_rows} == {
+            "event_timed_1", "event_timed_8", "event_timed_16",
+            "event_timed_32"}
+        (raw / "event_timed_32_gdb.log").write_text(
+            (raw / "event_timed_32_gdb.log").read_text(
+                encoding="utf-8").replace("wakes=256", "wakes=255"),
+            encoding="utf-8")
+        try:
+            export(run, cli_output, "abc", 8, "event-timed")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("event mass-wake count corruption accepted")
+        for w in EVENT_TIMED_WAITERS:
+            (raw / f"event_timed_{w}_gdb.log").unlink()
         (raw / "timing_yield_switch_gdb.log").write_text("RESULT: FAIL\n")
         try:
             export(run, output, "abc", 8, "benchmark")
@@ -374,7 +454,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--samples", type=int)
-    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking"),
+    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking", "event-timed"),
                         default="all")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
