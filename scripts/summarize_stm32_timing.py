@@ -406,6 +406,14 @@ def export(run: Path, output: Path, source_sha: str,
     elif mode == "timeout-batch-mutex":
         results.extend(parse_timeout_batch(run, source_sha, target_samples,
                                            mutex=True))
+    elif mode == "rt-gaps":
+        results.extend(parse_event_timed(run, source_sha, target_samples))
+        results.extend(parse_event_timed(run, source_sha, target_samples,
+                                         adverse=True))
+        results.extend(parse_timeout_batch(run, source_sha, target_samples,
+                                           mutex=False))
+        results.extend(parse_timeout_batch(run, source_sha, target_samples,
+                                           mutex=True))
     else:
         results.extend(parse_standard_timing(run, source_sha, target_samples))
     if mode != "functional" and not results:
@@ -517,6 +525,7 @@ def self_test() -> None:
         else:
             raise AssertionError("incorrect BASEPRI IRQ sample count accepted")
         (raw / "basepri_masking_gdb.log").unlink()
+        combined_fixtures: dict[str, str] = {}
         # Timed mass-wake export is a strict, complete 1/8/16/32 matrix.
         for w in EVENT_TIMED_WAITERS:
             (raw / f"event_timed_{w}_gdb.log").write_text(
@@ -546,6 +555,9 @@ def self_test() -> None:
         assert {item["metric"] for item in csv_rows} == {
             "event_set_isr_critical_interior",
             "event_set_isr_basepri_raise_restore_bracket"}
+        for w in EVENT_TIMED_WAITERS:
+            path = raw / f"event_timed_{w}_gdb.log"
+            combined_fixtures[path.name] = path.read_text(encoding="utf-8")
         (raw / "event_timed_32_gdb.log").write_text(
             (raw / "event_timed_32_gdb.log").read_text(
                 encoding="utf-8").replace("wakes=256", "wakes=255"),
@@ -589,6 +601,9 @@ def self_test() -> None:
         assert {item["metric"] for item in csv_rows} == {
             "event_set_isr_critical_interior",
             "event_set_isr_basepri_raise_restore_bracket"}
+        for w in EVENT_TIMED_WAITERS:
+            path = raw / f"event_timed_deep_{w}_gdb.log"
+            combined_fixtures[path.name] = path.read_text(encoding="utf-8")
         (raw / "event_timed_deep_32_gdb.log").write_text(
             (raw / "event_timed_deep_32_gdb.log").read_text(
                 encoding="utf-8").replace("event_timed_adverse_order=1",
@@ -660,6 +675,9 @@ def self_test() -> None:
                 "tick_expiry_critical_interior",
                 "tick_expiry_basepri_raise_restore_bracket"
             })
+            for w in EVENT_TIMED_WAITERS:
+                path = raw / f"timeout_batch_{primitive}_{w}_gdb.log"
+                combined_fixtures[path.name] = path.read_text(encoding="utf-8")
             target = raw / f"timeout_batch_{primitive}_32_gdb.log"
             good = target.read_text(encoding="utf-8")
             target.write_text(
@@ -674,6 +692,33 @@ def self_test() -> None:
                 raise AssertionError("incorrect timeout batch wake count accepted")
             for w in EVENT_TIMED_WAITERS:
                 (raw / f"timeout_batch_{primitive}_{w}_gdb.log").unlink()
+        # The grouped mode must require all four complete matrices at once.
+        assert len(combined_fixtures) == 16
+        for name, content in combined_fixtures.items():
+            (raw / name).write_text(content, encoding="utf-8")
+        group_csv = run / "rt_gaps_cli.csv"
+        cli = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()),
+             "--run-dir", str(run), "--output", str(group_csv),
+             "--source-sha", "abc", "--samples", "8",
+             "--mode", "rt-gaps"],
+            check=False, capture_output=True, text=True,
+        )
+        assert cli.returncode == 0, cli.stderr
+        with group_csv.open(newline="", encoding="utf-8") as file:
+            group_rows = list(csv.DictReader(file))
+        assert len(group_rows) == 40
+        assert {item["case"] for item in group_rows} == {
+            stem.removesuffix("_gdb.log") for stem in combined_fixtures}
+        (raw / "timeout_batch_mutex_32_gdb.log").unlink()
+        try:
+            export(run, group_csv, "abc", 8, "rt-gaps")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incomplete grouped RT qualification accepted")
+        for name in combined_fixtures:
+            (raw / name).unlink(missing_ok=True)
         (raw / "timing_yield_switch_gdb.log").write_text("RESULT: FAIL\n")
         try:
             export(run, output, "abc", 8, "benchmark")
@@ -689,7 +734,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--samples", type=int)
-    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking", "event-timed", "event-timed-deep", "timeout-batch-sem", "timeout-batch-mutex"),
+    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking", "event-timed", "event-timed-deep", "timeout-batch-sem", "timeout-batch-mutex", "rt-gaps"),
                         default="all")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
