@@ -121,7 +121,7 @@ contract and its production hardware validation remain separate. Broader
 interference scenarios, complete build/cache/FPU/memory metadata, and
 analytical blocking bounds remain open.
 
-## v0.7 timed event mass-wake critical interior (development-only)
+## v0.7 timed event mass-wake paired BASEPRI windows (development-only)
 
 `--only event-timed` is a new H755 diagnostic that compares event flag
 wakeups with **1, 8, 16 and 32 actual blocked timed waiters**. It is not
@@ -145,31 +145,42 @@ The next sample begins only when all W waiters have re-blocked.
 The firmware asserts `W` registered waiters before every sample,
 one ISR event set, all W wakes, successful waiter re-arming, no stale event
 flags and exactly one profiled outer critical section in the set path.
-The GDB record validates min/average/max DWT cycles, error code,
-sample/IRQ/wake counts and profile count. CSV export rejects missing/invalid
-W=1/8/16/32 records and is covered by CLI-level self tests.
+The GDB record validates **two synchronized DWT windows** per event set:
+the original inside-critical interval, and a raise/restore **bracket**.
+The profile records per-sample min/average/max, paired sample counts, error
+code, IRQ/wake counts, and that BASEPRI was zero before entry and after
+restoration. CSV export rejects missing/invalid W=1/8/16/32 records and
+writes **8 metric rows for 4 images**. CLI-level regression tests reject
+wrong sample counts, missing bracket metadata, inverted ranges and
+incorrect adverse-order provenance.
 
 **Expected filtered result:** board probe PASS, 4/4 diagnostic benchmark
 cases PASS, 0 failures; 16 functional cases deliberately NOT RUN.
 For a first physical run, retain the default 10,000 samples and use
 `--debug-timeout 180` to allow for the 32-waiter workload.
 
-**Measurement boundary:** the existing opt-in critical-section DWT profile
-starts **after** the port has raised BASEPRI and stops **before** restoring
-it. This is the inside-critical interval of the event-set producer path,
-not full edge-to-edge masking time, true IRQ-entry response or a WCET
-upper bound. `W` is the number of real timed waiters, not idle task slots
-or merely configured capacity. The data are a diagnostic comparison for
-review against [the structural audit](CORTEXM_CRITICAL_SECTION_AUDIT.md);
-never use this mode as complete release qualification.
+**Measurement boundary:** the existing inside-critical DWT window starts
+**after** the port raises BASEPRI and ends **before** restoration.
+The additional bracket samples **immediately before** the BASEPRI_MAX raise
+and **after** restoring BASEPRI and the DSB/ISB barrier. It includes mask
+entry/exit and the corresponding profiled instructions, so its recorded
+duration is an **observed inclusive envelope** of the masked portion,
+not an exact hardware masked interval: an interrupt immediately after
+restoration can extend the bracket. Neither window includes true peripheral
+IRQ-arrival time or establishes WCET. The bracket is checked to be no shorter
+than the corresponding interior interval **on every individual sample**.
+`W` is the number of actual timed waiters, not configured idle slots.
+The data are diagnostics reviewed against
+[the structural audit](CORTEXM_CRITICAL_SECTION_AUDIT.md), not complete
+release qualification.
 
 ## v0.7 adversarial timed-event delta unlink (development-only)
 
 Follow-up to the physically qualified W=1/8/16/32 timed mass-wake pilot
 (PR #119). The earlier scenario uses equal future deadlines and wakes
 waiters in registration order. That normally unlinks the **head** of the
-sorted delta timeout queue; its near-linear observed costs do not exercise
-the source-level maximum traversal length.
+sorted delta timeout queue; those earlier pre-optimization measurements
+did not exercise the source-level maximum traversal length.
 
 This additional diagnostic uses the same event fixture and instrumented
 port, but `HRT_EVENT_TIMED_ADVERSE_ORDER=1` assigns each waiter a **unique
@@ -185,9 +196,12 @@ The deadlines remain in the future because the external tick is not
 driven. A controller checks the registration order on every iteration
 before software-pending TIM2; every waiter must wake successfully,
 return from its timed wait and re-arm before the next iteration.
-Given the reviewed intrusive delta-queue implementation, a complete
-mass-wake performs **W+(W-1)+...+1 = W(W+1)/2** timeout-list node
-visits in the adverse configuration, rather than repeated head removal.
+Before the production O(1) timer cancellation optimization merged in
+PR #121, this was an adverse scenario requiring
+**W+(W-1)+...+1 = W(W+1)/2** timeout-list search visits.
+On the current optimized `develop`, cancellation follows predecessor links
+and is O(1) regardless of deadline order; this test now serves as
+a regression against reintroducing deep-unlink amplification.
 
 ```bash
 ./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
@@ -202,14 +216,14 @@ four verified flashes and complete `timing_metrics.csv` with
 missing ordering marker. The existing `--only event-timed` continues
 to select `event_timed_adverse_order=0`.
 
-**Scope:** the opt-in port profiler records only the DWT cycle count
-between its post-BASEPRI-raise and pre-restore marker. No peripheral
-assertion time, mask-entry/exit edges, genuine timeout expiration,
-mutex donation, higher-priority interrupts or numerical WCET is
-measured here. Differences between FIFO and reverse-deadline
-samples are *observed* costs of two different valid workloads,
-not formal upper bounds. The diagnostic is never part of the
-mandatory 16-functional/56-benchmark release matrix.
+**Scope:** this diagnostic records both the legacy interior and the
+newly bracketed BASEPRI raise/restore interval. Neither is exact
+architectural masking time; no peripheral IRQ arrival, real timeout
+expiry, PI donation, higher-priority ISR interference or numeric WCET
+is established. The bracket can include unmasked post-restore delay.
+Differences between FIFO and reverse-deadline samples are *observed*
+costs, not formal upper bounds. This mode does not expand the mandatory
+16-functional/56-benchmark release matrix.
 
 ## Synchronization timing: integrated release matrix and scoped development shortcut
 
