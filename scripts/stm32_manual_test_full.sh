@@ -34,7 +34,7 @@ Usage:
   scripts/stm32_manual_test_full.sh --stm32h7-root /path/to/STM32CubeH7 [options]
 
 Modes:
-  no --only            Run ALL available tests: every functional hardware validation AND every hardware benchmark.
+  no --only            Run the mandatory release baseline: all 16 functional and 56 benchmark metrics.
   --only functional    Run only functional hardware validation.
   --only benchmark     Run the 56 physically qualified baseline benchmark metrics.
   --only interference  Run just the two NEW opt-in IRQ A/B scenarios; NOT release evidence.
