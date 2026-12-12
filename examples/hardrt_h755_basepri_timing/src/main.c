@@ -108,7 +108,9 @@ void masking_target_reached(const volatile masking_result_t *result) {
 }
 
 static void finish(uint32_t error) {
-    g_result.error = error;
+    /* Preserve an asynchronous IRQ-source/handler mismatch if completion
+     * succeeds otherwise; never overwrite a hardware error with zero. */
+    if (error != 0u) g_result.error = error;
     g_result.core_hz = SystemCoreClock;
     g_result.target_samples = HARDRT_MASKING_SAMPLES;
     g_result.work_iterations = WORK_ITERATIONS;
@@ -133,11 +135,11 @@ static void finish(uint32_t error) {
 }
 static void fail(uint32_t code) { finish(code); }
 
-static void record_irq(void) {
+static void record_irq(uint32_t irq_kind) {
     /* First C-level timestamp: includes vector entry/prologue overhead. */
     const uint32_t entry = cycles_now();
     const uint32_t kind = g_active_case;
-    if (kind >= CASE_COUNT) {
+    if (kind >= CASE_COUNT || (kind == 2u) != (irq_kind == 2u)) {
         g_result.error = 50u;
         return;
     }
@@ -145,8 +147,8 @@ static void record_irq(void) {
     g_seen_mask[kind] = get_basepri();
     g_irq_count[kind]++;
 }
-void TIM2_IRQHandler(void) { record_irq(); }
-void TIM3_IRQHandler(void) { record_irq(); }
+void TIM2_IRQHandler(void) { record_irq(2u); }
+void TIM3_IRQHandler(void) { record_irq(1u); }
 
 static inline void hold_cm4(void) {
 #define RCC_BASE_NEW   0x58024400UL
@@ -224,7 +226,8 @@ static void run_one(uint32_t kind) {
         work_payload();
     }
 
-    if (g_irq_count[kind] != before + 1u ||
+    if (g_result.error != 0u ||
+        g_irq_count[kind] != before + 1u ||
         g_seen_mask[kind] != expected_mask ||
         get_basepri() != 0u || get_primask() != 0u) fail(25u);
     const uint32_t elapsed = g_irq_entry_cycles - start;
