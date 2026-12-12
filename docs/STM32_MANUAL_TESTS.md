@@ -163,6 +163,54 @@ or merely configured capacity. The data are a diagnostic comparison for
 review against [the structural audit](CORTEXM_CRITICAL_SECTION_AUDIT.md);
 never use this mode as complete release qualification.
 
+## v0.7 adversarial timed-event delta unlink (development-only)
+
+Follow-up to the physically qualified W=1/8/16/32 timed mass-wake pilot
+(PR #119). The earlier scenario uses equal future deadlines and wakes
+waiters in registration order. That normally unlinks the **head** of the
+sorted delta timeout queue; its near-linear observed costs do not exercise
+the source-level maximum traversal length.
+
+This additional diagnostic uses the same event fixture and instrumented
+port, but `HRT_EVENT_TIMED_ADVERSE_ORDER=1` assigns each waiter a **unique
+future absolute deadline in strictly descending registration order**:
+
+```text
+event FIFO order:        waiter 0, waiter 1, ..., waiter W-1
+timeout queue order:     waiter W-1, ..., waiter 1, waiter 0
+event mass-wake unlink:  tail first, then tail, ..., finally head
+```
+
+The deadlines remain in the future because the external tick is not
+driven. A controller checks the registration order on every iteration
+before software-pending TIM2; every waiter must wake successfully,
+return from its timed wait and re-arm before the next iteration.
+Given the reviewed intrusive delta-queue implementation, a complete
+mass-wake performs **W+(W-1)+...+1 = W(W+1)/2** timeout-list node
+visits in the adverse configuration, rather than repeated head removal.
+
+```bash
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only event-timed-deep --clean-builds --debug-timeout 180
+```
+
+Expected result: board probe PASS, 4/4 diagnostic cases PASS for real
+timed waiter counts W=1,8,16,32, 10,000 samples each, no kernel error,
+four verified flashes and complete `timing_metrics.csv` with
+`event_timed_deep_*` entries. The GDB result explicitly includes
+`event_timed_adverse_order=1`; CSV export rejects an incorrect or
+missing ordering marker. The existing `--only event-timed` continues
+to select `event_timed_adverse_order=0`.
+
+**Scope:** the opt-in port profiler records only the DWT cycle count
+between its post-BASEPRI-raise and pre-restore marker. No peripheral
+assertion time, mask-entry/exit edges, genuine timeout expiration,
+mutex donation, higher-priority interrupts or numerical WCET is
+measured here. Differences between FIFO and reverse-deadline
+samples are *observed* costs of two different valid workloads,
+not formal upper bounds. The diagnostic is never part of the
+mandatory 16-functional/56-benchmark release matrix.
+
 ## Synchronization timing: integrated release matrix and scoped development shortcut
 
 The canonical full/unfiltered runner includes all 14 synchronization metrics

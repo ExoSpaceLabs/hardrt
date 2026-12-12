@@ -35,16 +35,18 @@ commands
   set $max = *(unsigned int*)($base + 36)
   set $profiled = *(unsigned int*)($base + 40)
   set $bits = *(unsigned int*)($base + 44)
+  set $adverse = *(unsigned int*)($base + 48)
 
   printf "\n[EVENT TIMED MASKING]\n"
   printf "SystemCoreClock=%u Hz\n", $hz
   printf "event_timed_waiters=%u samples=%u error=%u\n", $waiters, $samples, $error
   printf "event_timed_irqs=%u wakes=%u rearmed_waiters=%u event_bits=%u profiled=%u\n", $irqs, $wakes, $registered, $bits, $profiled
   printf "event_timed_masked=min=%u avg=%u max=%u cycles\n", $min, $avg, $max
+  printf "event_timed_adverse_order=%u\n", $adverse
   printf "NOTE: measured DWT window is INSIDE the profiled HardRT BASEPRI critical section, not full mask edge-to-edge or WCET.\n"
   printf "NOTE: each timed waiter is unlinked from the delta sleeper queue on wake; no clock ticks/expiry during the experiment.\n"
 
-  if $error == 0 && $hz > 0 && ($waiters == 1 || $waiters == 8 || $waiters == 16 || $waiters == 32) && $samples > 0 && $irqs == $samples && $wakes == $waiters * $samples && $registered == $waiters && $bits == 0 && $profiled == $samples && $min > 0 && $min <= $avg && $avg <= $max
+  if $error == 0 && $hz > 0 && ($waiters == 1 || $waiters == 8 || $waiters == 16 || $waiters == 32) && $samples > 0 && $irqs == $samples && $wakes == $waiters * $samples && $registered == $waiters && $bits == 0 && $profiled == $samples && ($adverse == 0 || $adverse == 1) && $min > 0 && $min <= $avg && $avg <= $max
     printf "RESULT: PASS\n"
   else
     printf "RESULT: FAIL (error=%u)\n", $error

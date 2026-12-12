@@ -217,11 +217,13 @@ EVENT_TIMED_WAITERS = (1, 8, 16, 32)
 
 
 def parse_event_timed(run: Path, source_sha: str,
-                      target_samples: int) -> list[dict[str, str | int]]:
+                      target_samples: int, adverse: bool = False
+                      ) -> list[dict[str, str | int]]:
     """One GDB PASS and internally consistent timed waiters per image."""
     rows: list[dict[str, str | int]] = []
+    prefix = "event_timed_deep" if adverse else "event_timed"
     for expected in EVENT_TIMED_WAITERS:
-        path = run / "raw" / f"event_timed_{expected}_gdb.log"
+        path = run / "raw" / f"{prefix}_{expected}_gdb.log"
         if not path.is_file():
             raise ValueError(f"missing timed-event masking evidence: {path.name}")
         data = path.read_text(encoding="utf-8", errors="replace")
@@ -243,12 +245,16 @@ def parse_event_timed(run: Path, source_sha: str,
         irqs, wakes, rearmed, bits, profiled = (
             int(x) for x in counts.groups())
         lo, avg, hi = (int(x) for x in triple.groups())
+        order = re.search(r"^event_timed_adverse_order=(\d+)$", data, re.M)
+        if ((adverse and (order is None or order.group(1) != "1")) or
+                (not adverse and order is not None and order.group(1) != "0")):
+            raise ValueError(f"{path.name}: invalid deadline-order provenance")
         if (waiters != expected or samples != target_samples or error != 0 or
                 irqs != samples or wakes != waiters * samples or
                 rearmed != waiters or bits != 0 or profiled != samples or
                 lo == 0):
             raise ValueError(f"{path.name}: timed-waiter or DWT count mismatch")
-        rows.append(row(f"event_timed_{expected}",
+        rows.append(row(f"{prefix}_{expected}",
                         "event_set_isr_critical_interior",
                         "crit", source_sha, hz, samples, lo, avg, hi,
                         str(path.relative_to(run))))
@@ -292,6 +298,9 @@ def export(run: Path, output: Path, source_sha: str,
         results.extend(parse_masking(run, source_sha, target_samples))
     elif mode == "event-timed":
         results.extend(parse_event_timed(run, source_sha, target_samples))
+    elif mode == "event-timed-deep":
+        results.extend(parse_event_timed(run, source_sha, target_samples,
+                                         adverse=True))
     else:
         results.extend(parse_standard_timing(run, source_sha, target_samples))
     if mode != "functional" and not results:
@@ -439,6 +448,45 @@ def self_test() -> None:
             raise AssertionError("event mass-wake count corruption accepted")
         for w in EVENT_TIMED_WAITERS:
             (raw / f"event_timed_{w}_gdb.log").unlink()
+        # Reversed deadlines must have independent result files and a
+        # required order marker, not merely the correct W/wake counts.
+        for w in EVENT_TIMED_WAITERS:
+            (raw / f"event_timed_deep_{w}_gdb.log").write_text(
+                f"SystemCoreClock=64000000 Hz\n"
+                f"event_timed_waiters={w} samples=8 error=0\n"
+                f"event_timed_irqs=8 wakes={w * 8} rearmed_waiters={w} "
+                "event_bits=0 profiled=8\n"
+                f"event_timed_masked=min=100 avg=120 max=140 cycles\n"
+                "event_timed_adverse_order=1\n"
+                "RESULT: PASS\n", encoding="utf-8")
+        cli_output = run / "event_timed_deep_cli.csv"
+        cli = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()),
+             "--run-dir", str(run), "--output", str(cli_output),
+             "--source-sha", "abc", "--samples", "8",
+             "--mode", "event-timed-deep"],
+            check=False, capture_output=True, text=True,
+        )
+        assert cli.returncode == 0, cli.stderr
+        with cli_output.open(newline="", encoding="utf-8") as file:
+            csv_rows = list(csv.DictReader(file))
+        assert len(csv_rows) == 4
+        assert {item["case"] for item in csv_rows} == {
+            "event_timed_deep_1", "event_timed_deep_8",
+            "event_timed_deep_16", "event_timed_deep_32"}
+        (raw / "event_timed_deep_32_gdb.log").write_text(
+            (raw / "event_timed_deep_32_gdb.log").read_text(
+                encoding="utf-8").replace("event_timed_adverse_order=1",
+                                           "event_timed_adverse_order=0"),
+            encoding="utf-8")
+        try:
+            export(run, cli_output, "abc", 8, "event-timed-deep")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incorrect deep-unlink ordering accepted")
+        for w in EVENT_TIMED_WAITERS:
+            (raw / f"event_timed_deep_{w}_gdb.log").unlink()
         (raw / "timing_yield_switch_gdb.log").write_text("RESULT: FAIL\n")
         try:
             export(run, output, "abc", 8, "benchmark")
@@ -454,7 +502,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--samples", type=int)
-    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking", "event-timed"),
+    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking", "event-timed", "event-timed-deep"),
                         default="all")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()

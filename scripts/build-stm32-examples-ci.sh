@@ -127,6 +127,8 @@ build_app hardrt_h755_sync_benchmark "$ROOT_DIR/examples/hardrt_h755_sync_benchm
   -DHARDRT_BENCH_SAMPLES=8
 build_app hardrt_h755_event_timed_1 "$ROOT_DIR/examples/hardrt_h755_event_timeout_masked" "$SYNC_INSTALL" \
   -DHRT_EVENT_TIMED_WAITERS=1 -DHRT_EVENT_TIMED_SAMPLES=8
+build_app hardrt_h755_event_timed_deep_1 "$ROOT_DIR/examples/hardrt_h755_event_timeout_masked" "$SYNC_INSTALL" \
+  -DHRT_EVENT_TIMED_WAITERS=1 -DHRT_EVENT_TIMED_SAMPLES=8 -DHRT_EVENT_TIMED_ADVERSE_ORDER=1
 build_app hardrt_h755_dwt_event_to_task "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=event_to_task -DHARDRT_TIMING_TARGET_SAMPLES=8
 build_app hardrt_h755_dwt_scheduler_decision "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=scheduler_decision -DHARDRT_TIMING_TARGET_SAMPLES=8
 build_app hardrt_h755_dwt_yield_switch "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=yield_switch -DHARDRT_TIMING_TARGET_SAMPLES=8
@@ -171,6 +173,8 @@ configure_library "$TIMED33_BUILD" "$TIMED33_INSTALL" \
   -DHARDRT_CFG_MAX_TASKS=33 -DHARDRT_CORTEXM_CRIT_PROFILE=ON
 build_app hardrt_h755_event_timed_32 "$ROOT_DIR/examples/hardrt_h755_event_timeout_masked" "$TIMED33_INSTALL" \
   -DHRT_EVENT_TIMED_WAITERS=32 -DHRT_EVENT_TIMED_SAMPLES=8
+build_app hardrt_h755_event_timed_deep_32 "$ROOT_DIR/examples/hardrt_h755_event_timeout_masked" "$TIMED33_INSTALL" \
+  -DHRT_EVENT_TIMED_WAITERS=32 -DHRT_EVENT_TIMED_SAMPLES=8 -DHRT_EVENT_TIMED_ADVERSE_ORDER=1
 
 # Compile every tick/sleeper workload branch using the normal eight-task
 # configuration, then compile the most demanding simultaneous-expiry workload

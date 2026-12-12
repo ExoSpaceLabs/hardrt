@@ -39,7 +39,8 @@ Modes:
   --only benchmark     Run the 56 physically qualified baseline benchmark metrics.
   --only interference  Run the two nested-IRQ A/B cases (development only).
   --only masking       Run three BASEPRI/priority-IRQ response cases (development only).
-  --only event-timed   Run timed event mass-wake masked-work at W=1,8,16,32 (development only).
+  --only event-timed       Run timed event mass-wake masked-work at W=1,8,16,32.
+  --only event-timed-deep  Run reverse-deadline timeout-unlink stress at W=1,8,16,32.
 
 The board probe is a prerequisite and is always run.
 
@@ -58,7 +59,7 @@ Options:
   --openocd-scripts DIR   OpenOCD scripts directory.
   --clean-builds          Remove known generated build/install directories before qualification.
   --no-clean-builds       Never offer pre-run generated-build cleanup.
-  --only MODE             MODE is functional, benchmark, interference, masking or event-timed.
+  --only MODE             MODE is functional, benchmark, interference, masking, event-timed or event-timed-deep.
                           Omit for the mandatory full release suite.
   -h, --help              Show help.
 USAGE
@@ -84,8 +85,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" && "$ONLY_MODE" != "interference" && "$ONLY_MODE" != "masking" && "$ONLY_MODE" != "event-timed" ]]; then
-  echo "Unsupported --only mode: $ONLY_MODE (expected functional, benchmark, interference, masking or event-timed)" >&2
+if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" && "$ONLY_MODE" != "interference" && "$ONLY_MODE" != "masking" && "$ONLY_MODE" != "event-timed" && "$ONLY_MODE" != "event-timed-deep" ]]; then
+  echo "Unsupported --only mode: $ONLY_MODE (expected functional, benchmark, interference, masking, event-timed or event-timed-deep)" >&2
   exit 2
 fi
 
@@ -94,6 +95,7 @@ fi
 [[ "$ONLY_MODE" == interference ]] && BENCHMARK_TOTAL=2
 [[ "$ONLY_MODE" == masking ]] && BENCHMARK_TOTAL=3
 [[ "$ONLY_MODE" == event-timed ]] && BENCHMARK_TOTAL=4
+[[ "$ONLY_MODE" == event-timed-deep ]] && BENCHMARK_TOTAL=4
 [[ -n "$STM32CUBE_H7_ROOT" ]] || { usage >&2; exit 2; }
 STM32CUBE_H7_ROOT="$(cd "$STM32CUBE_H7_ROOT" 2>/dev/null && pwd)" || { echo "Invalid STM32CubeH7 root" >&2; exit 2; }
 export STM32CUBE_H7_ROOT
@@ -784,18 +786,27 @@ run_basepri_masking() {
 # Development-only timed event mass-wake critical-mask interior profile.
 # Four independent binaries; keep the 16/56 release suite unchanged.
 run_timed_event_masks() {
+  local order="${1:-fifo}" order_value=0 prefix_label="timed event"
   local w prefix elf glog status notes
   local min avg max
+  if [[ "$order" == adverse ]]; then
+    order_value=1
+    prefix_label="adverse deadline timed event"
+  fi
   for w in 1 8 16 32; do
-    prefix="event_timed_$w"
+    if [[ "$order" == adverse ]]; then
+      prefix="event_timed_deep_$w"
+    else
+      prefix="event_timed_$w"
+    fi
     elf="$ROOT_DIR/examples/hardrt_h755_event_timeout_masked/build-cortex_m/hardrt_h755_event_timeout_masked.elf"
     glog="$RAW/${prefix}_gdb.log"
     status=PASS
     notes=""
-    echo; echo "========== Timed event masked region, $w waiters =========="
+    echo; echo "========== ${prefix_label} masked region, $w waiters =========="
     if ! run_logged "$RAW/${prefix}_build_flash.log" \
       bash "$ROOT_DIR/scripts/build-lib-stm32h7xx-event-timed-mask.sh" \
-        --waiters "$w" --samples "$TIMING_SAMPLES"; then
+        --waiters "$w" --samples "$TIMING_SAMPLES" --order "$order"; then
       status=FAIL
       notes="Build/flash of timed-event image failed."
     elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/event_timed_mask.dbg" "$prefix"; then
@@ -803,7 +814,8 @@ run_timed_event_masks() {
       notes="Timed-event GDB execution timed out or failed."
     elif ! grep -Fqx "RESULT: PASS" "$glog" || \
          ! grep -Fqx "event_timed_waiters=$w samples=$TIMING_SAMPLES error=0" "$glog" || \
-         ! grep -Fqx "event_timed_irqs=$TIMING_SAMPLES wakes=$((w * TIMING_SAMPLES)) rearmed_waiters=$w event_bits=0 profiled=$TIMING_SAMPLES" "$glog"; then
+         ! grep -Fqx "event_timed_irqs=$TIMING_SAMPLES wakes=$((w * TIMING_SAMPLES)) rearmed_waiters=$w event_bits=0 profiled=$TIMING_SAMPLES" "$glog" || \
+         ! grep -Fqx "event_timed_adverse_order=$order_value" "$glog"; then
       status=FAIL
       notes="Timed-event waiter/IRQ count or firmware status invalid."
     else
@@ -813,10 +825,10 @@ run_timed_event_masks() {
         status=FAIL
         notes="Missing or invalid critical-interior DWT range."
       else
-        notes="waiters=$w samples=$TIMING_SAMPLES min/avg/max=$min/$avg/$max cycles; explicitly NOT WCET."
+        notes="order=$order waiters=$w samples=$TIMING_SAMPLES min/avg/max=$min/$avg/$max cycles; explicitly NOT WCET."
       fi
     fi
-    record "DWT timed event mass-wake, $w waiters" "$status" \
+    record "DWT ${prefix_label} mass-wake, $w waiters" "$status" \
       "Exact W timed waiters wake and rearm for each sample; one masked interval in ISR event set, valid DWT range." \
       "raw/${prefix}_*.log" "$notes" benchmark
   done
@@ -838,7 +850,8 @@ else
     benchmark) run_benchmarks ;;
     interference) run_irq_interference ;;
     masking) run_basepri_masking ;;
-    event-timed) run_timed_event_masks ;;
+    event-timed) run_timed_event_masks fifo ;;
+    event-timed-deep) run_timed_event_masks adverse ;;
     "") run_all_tests ;;
   esac
 fi
@@ -846,7 +859,7 @@ fi
 # Record types are explicit; display names have no effect on qualification.
 hrt_qual_count
 
-if [[ "$ONLY_MODE" == "benchmark" || "$ONLY_MODE" == "interference" || "$ONLY_MODE" == "masking" || "$ONLY_MODE" == "event-timed" ]]; then
+if [[ "$ONLY_MODE" == "benchmark" || "$ONLY_MODE" == "interference" || "$ONLY_MODE" == "masking" || "$ONLY_MODE" == "event-timed" || "$ONLY_MODE" == "event-timed-deep" ]]; then
   FUNCTIONAL_NOT_RUN=$FUNCTIONAL_TOTAL
 else
   FUNCTIONAL_NOT_RUN=$((FUNCTIONAL_TOTAL - FUNCTIONAL_PASS - FUNCTIONAL_FAIL))
@@ -919,7 +932,7 @@ append_switch_breakdown_report
       if (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
-    benchmark|interference|masking|event-timed)
+    benchmark|interference|masking|event-timed|event-timed-deep)
       if (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
@@ -995,7 +1008,7 @@ case "$ONLY_MODE" in
   functional)
     (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
-  benchmark|interference|masking|event-timed)
+  benchmark|interference|masking|event-timed|event-timed-deep)
     (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
   "")

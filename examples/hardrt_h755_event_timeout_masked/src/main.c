@@ -13,6 +13,12 @@
 #ifndef HRT_EVENT_TIMED_SAMPLES
 #define HRT_EVENT_TIMED_SAMPLES 10000u
 #endif
+#ifndef HRT_EVENT_TIMED_ADVERSE_ORDER
+#define HRT_EVENT_TIMED_ADVERSE_ORDER 0u
+#endif
+#if HRT_EVENT_TIMED_ADVERSE_ORDER != 0u && HRT_EVENT_TIMED_ADVERSE_ORDER != 1u
+#error "Timed event adverse deadline order must be 0 or 1"
+#endif
 #if HRT_EVENT_TIMED_WAITERS < 1u || HRT_EVENT_TIMED_WAITERS > 32u
 #error "Timed event profiling supports 1..32 waiters"
 #endif
@@ -31,6 +37,11 @@
  * future relative to tick 0 and never expires. Matched wakeups must unlink
  * from the static delta queue while each event-set critical section runs. */
 #define WAIT_DEADLINE ((hrt_tick_t)1000000u)
+#define DEADLINE_SEPARATION 32u
+/* With no tick activity and monotonically descending (registration-order)
+ * deadlines, newest timeout is inserted at delta-head, oldest at tail.
+ * Event wake visits FIFO registration order, hence remove tail->head and
+ * traverse W+(W-1)+...+1 timeout nodes per bulk wake (source-dependent). */
 
 extern uint32_t SystemCoreClock;
 extern void SystemInit(void);
@@ -52,10 +63,11 @@ typedef struct {
     uint32_t masked_max;          /* +36 */
     uint32_t port_profiled;       /* +40 */
     uint32_t event_bits;          /* +44 */
+    uint32_t adverse_order;       /* +48 */
 } event_timing_result_t;
 _Static_assert(offsetof(event_timing_result_t, masked_min) == 28u,
                "timed event diagnostic result ABI");
-_Static_assert(sizeof(event_timing_result_t) == 48u,
+_Static_assert(sizeof(event_timing_result_t) == 52u,
                "timed event diagnostic result ABI");
 
 typedef struct {
@@ -100,6 +112,7 @@ static void finish(uint32_t error) {
     g_result.masked_max = g_masked.max;
     g_result.port_profiled = g_masked.count;
     g_result.event_bits = g_event.bits;
+    g_result.adverse_order = HRT_EVENT_TIMED_ADVERSE_ORDER;
 
     if (g_result.error == 0u &&
         (g_irq_count != HRT_EVENT_TIMED_SAMPLES ||
@@ -152,13 +165,17 @@ void TIM2_IRQHandler(void) {
 }
 
 static void waiter_task(void *arg) {
-    (void)arg;
+    const uint32_t waiter_index = (uint32_t)(uintptr_t)arg;
+    if (waiter_index >= HRT_EVENT_TIMED_WAITERS) fail(62u);
+    const hrt_tick_t deadline = HRT_EVENT_TIMED_ADVERSE_ORDER ?
+        WAIT_DEADLINE + (HRT_EVENT_TIMED_WAITERS - waiter_index) *
+                             DEADLINE_SEPARATION : WAIT_DEADLINE;
     for (;;) {
         hrt_event_bits_t matched = 0u;
         const hrt_wait_result_t result =
             hrt_event_wait_until(&g_event, 0x1u,
                                  (unsigned)HRT_EVENT_CLEAR_ON_EXIT,
-                                 WAIT_DEADLINE, &matched);
+                                 deadline, &matched);
         if (result != HRT_WAIT_OK || matched != 0x1u) fail(61u);
         g_wake_count++;
     }
@@ -174,6 +191,14 @@ static void controller_task(void *arg) {
             g_irq_count != n) {
             fail(70u);
         }
+#if HRT_EVENT_TIMED_ADVERSE_ORDER
+        /* The timer queue is sorted by deadline while this event FIFO is
+         * guaranteed to be registration order 0,1,...,W-1. Thus the event
+         * set unlinks waiters in reverse timer-queue traversal order. */
+        for (uint32_t i = 0u; i < HRT_EVENT_TIMED_WAITERS; ++i) {
+            if (g_event.wait_q[i] != i) fail(71u);
+        }
+#endif
         NVIC_SetPendingIRQ(TIM2_IRQn);
         barrier();
         /* On exception return, the ready higher-priority waiters run before
@@ -208,7 +233,7 @@ int main(void) {
         .priority = HRT_PRIO1, .timeslice = 0u
     };
     for (uint32_t i = 0u; i < HRT_EVENT_TIMED_WAITERS; ++i) {
-        if (hrt_create_task(waiter_task, NULL,
+        if (hrt_create_task(waiter_task, (void *)(uintptr_t)i,
                             waiter_stacks[i], STACK_WORDS,
                             &waiter_attr) < 0)
             fail(10u + i);

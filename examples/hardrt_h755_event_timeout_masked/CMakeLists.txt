@@ -6,11 +6,15 @@ set(STM32_DEVICE "STM32H755xx" CACHE STRING "STM32 device define")
 set(STM32_CORE "CORE_CM7" CACHE STRING "Core define")
 set(HRT_EVENT_TIMED_SAMPLES 10000 CACHE STRING "Samples for the timed event wake workload")
 set(HRT_EVENT_TIMED_WAITERS 1 CACHE STRING "Number of real event waiters (1..32)")
+set(HRT_EVENT_TIMED_ADVERSE_ORDER 0 CACHE STRING "Use reverse-ordered unique absolute deadlines: 0|1")
 if(NOT HRT_EVENT_TIMED_WAITERS MATCHES "^(1|8|16|32)$")
     message(FATAL_ERROR "HRT_EVENT_TIMED_WAITERS must be 1, 8, 16 or 32")
 endif()
 if(NOT HRT_EVENT_TIMED_SAMPLES MATCHES "^[1-9][0-9]*$")
     message(FATAL_ERROR "HRT_EVENT_TIMED_SAMPLES must be a positive integer")
+endif()
+if(NOT HRT_EVENT_TIMED_ADVERSE_ORDER MATCHES "^[01]$")
+    message(FATAL_ERROR "HRT_EVENT_TIMED_ADVERSE_ORDER must be 0 or 1")
 endif()
 
 if(STM32CUBE_H7_ROOT STREQUAL "")
@@ -51,6 +55,7 @@ target_compile_definitions(${PROJECT_NAME}.elf PRIVATE
     ${STM32_CORE}
     HRT_EVENT_TIMED_SAMPLES=${HRT_EVENT_TIMED_SAMPLES}
     HRT_EVENT_TIMED_WAITERS=${HRT_EVENT_TIMED_WAITERS}
+    HRT_EVENT_TIMED_ADVERSE_ORDER=${HRT_EVENT_TIMED_ADVERSE_ORDER}
 )
 target_compile_options(${PROJECT_NAME}.elf PRIVATE
     ${MCU_OPTS} -Os -ffreestanding -fno-builtin -ffunction-sections -fdata-sections
