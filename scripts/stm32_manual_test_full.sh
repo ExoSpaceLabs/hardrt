@@ -41,6 +41,8 @@ Modes:
   --only masking       Run three BASEPRI/priority-IRQ response cases (development only).
   --only event-timed       Run timed event mass-wake masked-work at W=1,8,16,32.
   --only event-timed-deep  Run reverse-deadline timeout-unlink stress at W=1,8,16,32.
+  --only timeout-batch-sem    Run K=1,8,16,32 same-tick semaphore expiries.
+  --only timeout-batch-mutex  Run K=1,8,16,32 timed mutex PI withdrawal expiries.
 
 The board probe is a prerequisite and is always run.
 
@@ -59,7 +61,7 @@ Options:
   --openocd-scripts DIR   OpenOCD scripts directory.
   --clean-builds          Remove known generated build/install directories before qualification.
   --no-clean-builds       Never offer pre-run generated-build cleanup.
-  --only MODE             MODE is functional, benchmark, interference, masking, event-timed or event-timed-deep.
+  --only MODE             MODE is functional, benchmark, interference, masking, event-timed, event-timed-deep, timeout-batch-sem or timeout-batch-mutex.
                           Omit for the mandatory full release suite.
   -h, --help              Show help.
 USAGE
@@ -85,8 +87,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" && "$ONLY_MODE" != "interference" && "$ONLY_MODE" != "masking" && "$ONLY_MODE" != "event-timed" && "$ONLY_MODE" != "event-timed-deep" ]]; then
-  echo "Unsupported --only mode: $ONLY_MODE (expected functional, benchmark, interference, masking, event-timed or event-timed-deep)" >&2
+if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" && "$ONLY_MODE" != "interference" && "$ONLY_MODE" != "masking" && "$ONLY_MODE" != "event-timed" && "$ONLY_MODE" != "event-timed-deep" && "$ONLY_MODE" != "timeout-batch-sem" && "$ONLY_MODE" != "timeout-batch-mutex" ]]; then
+  echo "Unsupported --only mode: $ONLY_MODE (expected functional, benchmark, interference, masking, event-timed, event-timed-deep, timeout-batch-sem or timeout-batch-mutex)" >&2
   exit 2
 fi
 
@@ -96,6 +98,8 @@ fi
 [[ "$ONLY_MODE" == masking ]] && BENCHMARK_TOTAL=3
 [[ "$ONLY_MODE" == event-timed ]] && BENCHMARK_TOTAL=4
 [[ "$ONLY_MODE" == event-timed-deep ]] && BENCHMARK_TOTAL=4
+[[ "$ONLY_MODE" == timeout-batch-sem ]] && BENCHMARK_TOTAL=4
+[[ "$ONLY_MODE" == timeout-batch-mutex ]] && BENCHMARK_TOTAL=4
 [[ -n "$STM32CUBE_H7_ROOT" ]] || { usage >&2; exit 2; }
 STM32CUBE_H7_ROOT="$(cd "$STM32CUBE_H7_ROOT" 2>/dev/null && pwd)" || { echo "Invalid STM32CubeH7 root" >&2; exit 2; }
 export STM32CUBE_H7_ROOT
@@ -840,6 +844,50 @@ run_timed_event_masks() {
   done
 }
 
+# Development-only actual timer expiry batches, W=1/8/16/32.
+# Mutex mode also records PI donation prior to the tick and withdrawal
+# after all W timeout callbacks. These never expand the 16/56 suite.
+run_timeout_batches() {
+  local primitive="${1:-sem}" mode=0 w prefix elf glog status notes pi_pre
+  if [[ "$primitive" == mutex ]]; then
+    mode=1
+    pi_pre=0
+  else
+    pi_pre=2
+  fi
+  for w in 1 8 16 32; do
+    prefix="timeout_batch_${primitive}_$w"
+    elf="$ROOT_DIR/examples/hardrt_h755_timeout_batch/build-cortex_m/hardrt_h755_timeout_batch.elf"
+    glog="$RAW/${prefix}_gdb.log"
+    status=PASS
+    notes=""
+    echo; echo "========== Same-tick $primitive timeout batch, $w waiters =========="
+    if ! run_logged "$RAW/${prefix}_build_flash.log" \
+      bash "$ROOT_DIR/scripts/build-lib-stm32h7xx-timeout-batch.sh" \
+        --primitive "$primitive" --waiters "$w" --samples "$TIMING_SAMPLES"; then
+      status=FAIL
+      notes="Timeout batch firmware build/flash failed."
+    elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/timeout_batch.dbg" "$prefix"; then
+      status=FAIL
+      notes="GDB timeout batch execution timed out or failed."
+    elif ! grep -Fqx "RESULT: PASS" "$glog" || \
+         ! grep -Fqx "timeout_batch_mutex=$mode waiters=$w samples=$TIMING_SAMPLES error=0" "$glog" || \
+         ! grep -Fq "timeout_batch_irqs=$TIMING_SAMPLES wakes=$((w * TIMING_SAMPLES)) rearmed=$w tick=$TIMING_SAMPLES owner_id=" "$glog" || \
+         ! grep -Fqx "timeout_batch_basepri_pre=0 restored=0" "$glog" || \
+         ! grep -Fqx "timeout_batch_owner_prio_pre=$pi_pre post=2" "$glog" || \
+         ! grep -Eq '^timeout_batch_masked=min=[0-9]+ avg=[0-9]+ max=[0-9]+ cycles profiled=' "$glog" || \
+         ! grep -Eq '^timeout_batch_bracket=min=[0-9]+ avg=[0-9]+ max=[0-9]+ cycles profiled=' "$glog"; then
+      status=FAIL
+      notes="Invalid timeout batch/PI or paired DWT evidence."
+    else
+      notes="mode=$primitive waiters=$w ticks=$TIMING_SAMPLES; all timed waits expired and rearmed; PI pre=$pi_pre post=2; not WCET."
+    fi
+    record "DWT $primitive timed expiry batch, $w waiters" "$status" \
+      "Exact W same-tick timeout expiries, paired critical/bracket DWT windows, correct PI and timeout-wake counts." \
+      "raw/${prefix}_*.log" "$notes" benchmark
+  done
+}
+
 run_all_tests() {
   run_functional_matrix
   run_benchmarks
@@ -858,6 +906,8 @@ else
     masking) run_basepri_masking ;;
     event-timed) run_timed_event_masks fifo ;;
     event-timed-deep) run_timed_event_masks adverse ;;
+    timeout-batch-sem) run_timeout_batches sem ;;
+    timeout-batch-mutex) run_timeout_batches mutex ;;
     "") run_all_tests ;;
   esac
 fi
@@ -865,7 +915,7 @@ fi
 # Record types are explicit; display names have no effect on qualification.
 hrt_qual_count
 
-if [[ "$ONLY_MODE" == "benchmark" || "$ONLY_MODE" == "interference" || "$ONLY_MODE" == "masking" || "$ONLY_MODE" == "event-timed" || "$ONLY_MODE" == "event-timed-deep" ]]; then
+if [[ "$ONLY_MODE" == "benchmark" || "$ONLY_MODE" == "interference" || "$ONLY_MODE" == "masking" || "$ONLY_MODE" == "event-timed" || "$ONLY_MODE" == "event-timed-deep" || "$ONLY_MODE" == "timeout-batch-sem" || "$ONLY_MODE" == "timeout-batch-mutex" ]]; then
   FUNCTIONAL_NOT_RUN=$FUNCTIONAL_TOTAL
 else
   FUNCTIONAL_NOT_RUN=$((FUNCTIONAL_TOTAL - FUNCTIONAL_PASS - FUNCTIONAL_FAIL))
@@ -938,7 +988,7 @@ append_switch_breakdown_report
       if (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
-    benchmark|interference|masking|event-timed|event-timed-deep)
+    benchmark|interference|masking|event-timed|event-timed-deep|timeout-batch-sem|timeout-batch-mutex)
       if (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
@@ -1014,7 +1064,7 @@ case "$ONLY_MODE" in
   functional)
     (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
-  benchmark|interference|masking|event-timed|event-timed-deep)
+  benchmark|interference|masking|event-timed|event-timed-deep|timeout-batch-sem|timeout-batch-mutex)
     (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
   "")
