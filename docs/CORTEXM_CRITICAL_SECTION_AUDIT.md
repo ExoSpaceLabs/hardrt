@@ -46,11 +46,22 @@ The reference Cortex-M port is
   configured exception priority. The external-tick API
   `hrt_tick_from_isr()` enters the C critical-section guard first.
   They are distinct timing/interference paths.
-- The optional `HARDRT_CORTEXM_CRIT_PROFILE` instrumentation starts the
-  DWT measurement **after** installing BASEPRI and stops **before**
-  restoration. Accordingly, the 0.6 sync profile's `masked_*` columns
-  are partial interior intervals, **not edge-to-edge masking costs**.
-  Instrumented binaries also alter the measured instruction path.
+- The optional `HARDRT_CORTEXM_CRIT_PROFILE` instruments **two
+  synchronized DWT windows** per outermost critical section:
+  (a) the original interior, sampled after BASEPRI raise/barrier and
+  before restoration (the 0.6 sync `masked_*` data keep this definition);
+  (b) a new **raise-to-restore inclusive bracket**, sampled immediately
+  before `BASEPRI_MAX` and after BASEPRI restore plus DSB/ISB barrier.
+  The latter includes port instrumentation/instructions and possible delay
+  **after unmask**. Consequently, it is an observed *bracketing envelope*,
+  **not** an instruction-precise architectural interrupt-blocking interval
+  or a formal upper bound. GDB/CSV evidence validates that the bracket
+  is not shorter than the interior **for every sample**, along with
+  pre-entry/restored BASEPRI, and separately reports both min/avg/max
+  distributions. This diagnostic remains opt-in and does not change
+  unprofiled production behavior.
+- Neither C profiler captures PendSV assembly masking or direct SysTick
+  execution under its own exception priority; those need separate evidence.
 - `HARDRT_STALL_ON_ERROR=ON` can intentionally stall on an invariant fault.
   Every bounded-path statement here assumes valid application/configuration
   inputs and no fatal fault. Fault handling is a separate system decision.
