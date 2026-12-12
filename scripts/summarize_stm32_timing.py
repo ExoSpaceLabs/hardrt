@@ -217,38 +217,7 @@ def parse_standard_timing(run: Path, source_sha: str,
                           target_samples: int) -> list[dict[str, str | int]]:
     raw = run / "raw"
     results: list[dict[str, str | int]] = []
-        for pattern in ("timing_*_gdb.log", "tick_*_gdb.log"):
-            for path in sorted(raw.glob(pattern)):
-                # tick image has no 'case=' line, but shares the DWT range schema.
-                if pattern.startswith("tick"):
-                    data = path.read_text(encoding="utf-8", errors="replace")
-                    if len(re.findall(r"^RESULT: PASS$", data, re.M)) != 1:
-                        raise ValueError(f"{path.name}: missing unique PASS")
-                    clock = int(field(data, r"^SystemCoreClock=(\d+) Hz$", "tick clock"))
-                    n = int(field(data, r"^count=(\d+)$", "tick samples"))
-                    match = SAMPLE.search(data)
-                    if n != target_samples or match is None:
-                        raise ValueError(f"{path.name}: invalid tick samples/range")
-                    case = path.name.removesuffix("_gdb.log")
-                    results.append(row(case, "tick_from_isr", "none", source_sha,
-                                       clock, n, *(int(v) for v in match.groups()),
-                                       str(path.relative_to(run))))
-                else:
-                    results.extend(parse_timing(path, run, source_sha, target_samples))
-        results.extend(parse_sync(run, source_sha, target_samples))
-        results.extend(parse_periodic(run, source_sha))
-    return results
-
-def export(run: Path, output: Path, source_sha: str,
-           target_samples: int, mode: str) -> int:
-    raw = run / "raw"
-    if not raw.is_dir():
-        raise ValueError(f"missing raw directory: {raw}")
-    results: list[dict[str, str | int]] = []
-    if mode == "masking":
-        results.extend(parse_masking(run, source_sha, target_samples))
-    else:
-        results.extend(parse_standard_timing(run, source_sha, target_samples))
+    for pattern in ("timing_*_gdb.log", "tick_*_gdb.log"):
         for path in sorted(raw.glob(pattern)):
             # tick image has no 'case=' line, but shares the DWT range schema.
             if pattern.startswith("tick"):
@@ -268,6 +237,19 @@ def export(run: Path, output: Path, source_sha: str,
                 results.extend(parse_timing(path, run, source_sha, target_samples))
     results.extend(parse_sync(run, source_sha, target_samples))
     results.extend(parse_periodic(run, source_sha))
+    return results
+
+
+def export(run: Path, output: Path, source_sha: str,
+           target_samples: int, mode: str) -> int:
+    raw = run / "raw"
+    if not raw.is_dir():
+        raise ValueError(f"missing raw directory: {raw}")
+    results: list[dict[str, str | int]] = []
+    if mode == "masking":
+        results.extend(parse_masking(run, source_sha, target_samples))
+    else:
+        results.extend(parse_standard_timing(run, source_sha, target_samples))
     if mode != "functional" and not results:
         raise ValueError("no hardware timing records to export")
     output.parent.mkdir(parents=True, exist_ok=True)
