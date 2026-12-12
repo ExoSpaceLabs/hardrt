@@ -43,6 +43,14 @@ extern volatile uint32_t hrt__bench_cs_bracket_last_cycles;
 extern volatile uint32_t hrt__bench_cs_bracket_outer_count;
 extern volatile uint32_t hrt__bench_cs_last_prev_basepri;
 extern volatile uint32_t hrt__bench_cs_last_restored_basepri;
+extern volatile uint32_t hrt__bench_pi_donate_count;
+extern volatile uint64_t hrt__bench_pi_donate_sum;
+extern volatile uint32_t hrt__bench_pi_donate_min;
+extern volatile uint32_t hrt__bench_pi_donate_max;
+extern volatile uint32_t hrt__bench_pi_withdraw_count;
+extern volatile uint64_t hrt__bench_pi_withdraw_sum;
+extern volatile uint32_t hrt__bench_pi_withdraw_min;
+extern volatile uint32_t hrt__bench_pi_withdraw_max;
 
 typedef struct {
     uint32_t error;              /* +0 */
@@ -67,8 +75,16 @@ typedef struct {
     uint32_t restored_basepri;   /* +76 */
     uint32_t owner_prio_pre;     /* +80 */
     uint32_t owner_prio_post;    /* +84 */
+    uint32_t donate_count;       /* +88 */
+    uint32_t donate_min;         /* +92 */
+    uint32_t donate_avg;         /* +96 */
+    uint32_t donate_max;         /* +100 */
+    uint32_t withdraw_count;     /* +104 */
+    uint32_t withdraw_min;       /* +108 */
+    uint32_t withdraw_avg;       /* +112 */
+    uint32_t withdraw_max;       /* +116 */
 } batch_result_t;
-_Static_assert(sizeof(batch_result_t) == 88u, "batch result ABI");
+_Static_assert(sizeof(batch_result_t) == 120u, "batch result ABI");
 _Static_assert(offsetof(batch_result_t, masked_min) == 40u,
                "batch result timing ABI");
 
@@ -122,6 +138,18 @@ static void finish(uint32_t error) {
     g_result.restored_basepri = hrt__bench_cs_last_restored_basepri;
     g_result.owner_prio_pre = g_owner_pre;
     g_result.owner_prio_post = g_owner_post;
+    g_result.donate_count = hrt__bench_pi_donate_count;
+    g_result.donate_min = hrt__bench_pi_donate_min;
+    g_result.donate_avg = hrt__bench_pi_donate_count ?
+        (uint32_t)(hrt__bench_pi_donate_sum /
+                   hrt__bench_pi_donate_count) : 0u;
+    g_result.donate_max = hrt__bench_pi_donate_max;
+    g_result.withdraw_count = hrt__bench_pi_withdraw_count;
+    g_result.withdraw_min = hrt__bench_pi_withdraw_min;
+    g_result.withdraw_avg = hrt__bench_pi_withdraw_count ?
+        (uint32_t)(hrt__bench_pi_withdraw_sum /
+                   hrt__bench_pi_withdraw_count) : 0u;
+    g_result.withdraw_max = hrt__bench_pi_withdraw_max;
 
     if (g_result.error == 0u &&
         (g_irq_count != HRT_TIMEOUT_BATCH_SAMPLES ||
@@ -144,7 +172,21 @@ static void finish(uint32_t error) {
          g_result.owner_prio_pre != (HRT_TIMEOUT_BATCH_MUTEX ? 0u : 2u) ||
          g_result.owner_prio_post != 2u ||
          (HRT_TIMEOUT_BATCH_MUTEX &&
-          (!g_mutex.locked || g_mutex.owner != g_controller_id))))
+          (!g_mutex.locked || g_mutex.owner != g_controller_id ||
+           g_result.donate_count != HRT_TIMEOUT_BATCH_WAITERS *
+                                    (HRT_TIMEOUT_BATCH_SAMPLES + 1u) ||
+           g_result.withdraw_count != HRT_TIMEOUT_BATCH_WAITERS *
+                                      HRT_TIMEOUT_BATCH_SAMPLES ||
+           g_result.donate_min == 0u ||
+           g_result.donate_min > g_result.donate_avg ||
+           g_result.donate_avg > g_result.donate_max ||
+           g_result.withdraw_min == 0u ||
+           g_result.withdraw_min > g_result.withdraw_avg ||
+           g_result.withdraw_avg > g_result.withdraw_max)) ||
+         (!HRT_TIMEOUT_BATCH_MUTEX &&
+          (g_result.donate_count != 0u ||
+           g_result.withdraw_count != 0u))))
+
         g_result.error = 90u;
     NVIC_DisableIRQ(TIM2_IRQn);
     batch_timeout_emit(&g_result);
