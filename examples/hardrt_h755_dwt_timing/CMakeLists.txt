@@ -14,6 +14,8 @@ set_property(CACHE HARDRT_TIMING_CASE PROPERTY STRINGS
     ready_selection
     sem_task_handoff
     mutex_pi_handoff
+    irq_baseline
+    irq_hp_nested
     event_isr_to_task
     notify_isr_to_task
     event_scan_none
@@ -55,6 +57,10 @@ elseif(HARDRT_TIMING_CASE STREQUAL "sem_task_handoff")
     set(HARDRT_TIMING_CASE_ID 14)
 elseif(HARDRT_TIMING_CASE STREQUAL "mutex_pi_handoff")
     set(HARDRT_TIMING_CASE_ID 15)
+elseif(HARDRT_TIMING_CASE STREQUAL "irq_baseline")
+    set(HARDRT_TIMING_CASE_ID 16)
+elseif(HARDRT_TIMING_CASE STREQUAL "irq_hp_nested")
+    set(HARDRT_TIMING_CASE_ID 17)
 elseif(HARDRT_TIMING_CASE STREQUAL "event_isr_to_task")
     set(HARDRT_TIMING_CASE_ID 5)
 elseif(HARDRT_TIMING_CASE STREQUAL "notify_isr_to_task")

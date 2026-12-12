@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import re
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -75,6 +76,24 @@ def parse_timing(path: Path, run: Path, source_sha: str,
                 raise ValueError(f"{path.name}: missing {name}")
             rows.append(row(case, name, profile, source_sha, core_hz,
                             samples, *triples[name], origin))
+    if case in ("irq_baseline", "irq_hp_nested"):
+        count = int(field(data, r"^irq_hp_count=(\d+) hp_work_iterations=\d+$",
+                          "nested IRQ count"))
+        work = int(field(data, r"^irq_hp_count=\d+ hp_work_iterations=(\d+)$",
+                         "nested IRQ workload"))
+        triples = {name: (int(lo), int(avg), int(hi))
+                   for name, lo, avg, hi in TRIPLE.findall(data)}
+        if "irq_hp_handler" not in triples:
+            raise ValueError(f"{path.name}: missing nested IRQ payload range")
+        lo, avg, hi = triples["irq_hp_handler"]
+        if case == "irq_baseline":
+            if count != 0 or work != 0 or (lo, avg, hi) != (0, 0, 0):
+                raise ValueError("IRQ baseline unexpectedly executed a nested IRQ")
+        else:
+            if count != samples or work != 128 or lo <= 0:
+                raise ValueError("nested IRQ count or payload work mismatch")
+            rows.append(row(case, "irq_hp_handler_payload", profile,
+                            source_sha, core_hz, count, lo, avg, hi, origin))
     return rows
 
 
@@ -179,6 +198,47 @@ def self_test() -> None:
         assert export(run, output, "abc", 8, "benchmark") == 1
         with output.open(newline="", encoding="utf-8") as file:
             assert next(csv.DictReader(file))["metric"] == "yield_switch"
+        for case, irq_count, work, triple in (
+            ("irq_baseline", 0, 0, "0 / 0 / 0"),
+            ("irq_hp_nested", 8, 128, "150 / 170 / 190"),
+        ):
+            (raw / f"timing_{case}_gdb.log").write_text(
+                f"case={case}\nSystemCoreClock=64000000 Hz\n"
+                "HardRT timing profile=none\ncount=8\n"
+                "min=700 cycles, avg=800 cycles (sum/count=800), max=900 cycles\n"
+                f"irq_hp_count={irq_count} hp_work_iterations={work}\n"
+                f"irq_hp_handler={triple} cycles (min/avg/max)\n"
+                "RESULT: PASS\n", encoding="utf-8")
+        assert export(run, output, "abc", 8, "interference") == 4
+        # Test the *CLI* contract, not just export(): a previous hardware
+        # runner failed because argparse rejected --mode interference even
+        # though the underlying export() accepted it.
+        cli_output = run / "cli_metrics.csv"
+        cli = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()),
+             "--run-dir", str(run), "--output", str(cli_output),
+             "--source-sha", "abc", "--samples", "8",
+             "--mode", "interference"],
+            check=False, capture_output=True, text=True,
+        )
+        assert cli.returncode == 0, cli.stderr
+        with cli_output.open(newline="", encoding="utf-8") as file:
+            csv_rows = list(csv.DictReader(file))
+        assert len(csv_rows) == 4
+        assert {item["case"] for item in csv_rows} == {
+            "yield_switch", "irq_baseline", "irq_hp_nested"}
+        (raw / "timing_irq_hp_nested_gdb.log").write_text(
+            (raw / "timing_irq_hp_nested_gdb.log").read_text(
+                encoding="utf-8").replace("irq_hp_count=8", "irq_hp_count=7"),
+            encoding="utf-8")
+        try:
+            export(run, output, "abc", 8, "interference")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incorrect IRQ sample count accepted")
+        (raw / "timing_irq_baseline_gdb.log").unlink()
+        (raw / "timing_irq_hp_nested_gdb.log").unlink()
         (raw / "timing_yield_switch_gdb.log").write_text("RESULT: FAIL\n")
         try:
             export(run, output, "abc", 8, "benchmark")
@@ -194,7 +254,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--samples", type=int)
-    parser.add_argument("--mode", choices=("all", "functional", "benchmark"),
+    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference"),
                         default="all")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()

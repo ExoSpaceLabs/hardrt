@@ -58,6 +58,9 @@ commands
   # +104 expected_wakes_per_sample
   # +108 observed_wakes
   # +112/+116/+120  TIM2 ISR last software marker -> PendSV entry min/avg/max
+  # +124 hp_irq_count (0 baseline, target count nested)
+  # +128 hp_work_iterations (0 baseline, 128 nested)
+  # +132/+136/+140 nested TIM3 ISR payload min/avg/max
   set $base = (unsigned int)$r0
   set $case = *(unsigned int*)($base + 0)
   set $event_hz = *(unsigned int*)($base + 4)
@@ -160,7 +163,19 @@ commands
                                 printf "metric=contended mutex_unlock pre-call -> direct-handoff waiter continuation\n"
                                 printf "HardRT timing profile=none, first sample excluded\n"
                               else
-                                printf "case=UNKNOWN (%u)\n", $case
+                                if $case == 16
+                                  printf "case=irq_baseline\n"
+                                  printf "metric=TIM2 ISR software marker -> waiter continuation, external tick, no injected IRQ\n"
+                                  printf "HardRT timing profile=none\n"
+                                else
+                                  if $case == 17
+                                    printf "case=irq_hp_nested\n"
+                                    printf "metric=TIM2 ISR software marker -> waiter continuation; software-pended priority-5 TIM3 preempts priority-12 TIM2\n"
+                                    printf "HardRT timing profile=none\n"
+                                  else
+                                    printf "case=UNKNOWN (%u)\n", $case
+                                  end
+                                end
                               end
                             end
                           end
@@ -179,6 +194,17 @@ commands
 
   if $case >= 5 && $case <= 11
     printf "signal_waiters=%u expected_wakes_per_sample=%u observed_wakes=%u\n", $waiters, $expected_wakes, $observed_wakes
+  end
+
+  if $case == 16 || $case == 17
+    set $hp_count = *(unsigned int*)($base + 124)
+    set $hp_work = *(unsigned int*)($base + 128)
+    set $hp_min = *(unsigned int*)($base + 132)
+    set $hp_avg = *(unsigned int*)($base + 136)
+    set $hp_max = *(unsigned int*)($base + 140)
+    printf "irq_hp_count=%u hp_work_iterations=%u\n", $hp_count, $hp_work
+    printf "irq_hp_handler=%u / %u / %u cycles (min/avg/max)\n", $hp_min, $hp_avg, $hp_max
+    printf "NOTE: TIM3 is software-pended from TIM2. The DWT start is inside TIM2, not hardware IRQ assertion; reported handler payload excludes profiling bookkeeping.\n"
   end
 
   printf "\n[RESULT]\n"

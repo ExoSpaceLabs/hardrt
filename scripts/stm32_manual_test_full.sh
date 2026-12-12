@@ -34,9 +34,10 @@ Usage:
   scripts/stm32_manual_test_full.sh --stm32h7-root /path/to/STM32CubeH7 [options]
 
 Modes:
-  no --only            Run ALL available tests: every functional hardware validation AND every hardware benchmark.
+  no --only            Run the mandatory release baseline: all 16 functional and 56 benchmark metrics.
   --only functional    Run only functional hardware validation.
-  --only benchmark     Run all hardware benchmark cases (39 v0.6 images plus four v0.7 timing images).
+  --only benchmark     Run the 56 physically qualified baseline benchmark metrics.
+  --only interference  Run just the two NEW opt-in IRQ A/B scenarios; NOT release evidence.
 
 The board probe is a prerequisite and is always run.
 
@@ -55,7 +56,7 @@ Options:
   --openocd-scripts DIR   OpenOCD scripts directory.
   --clean-builds          Remove known generated build/install directories before qualification.
   --no-clean-builds       Never offer pre-run generated-build cleanup.
-  --only MODE             MODE is functional or benchmark. Omit to run all available tests.
+  --only MODE             MODE is functional, benchmark or interference. Omit for full suite.
   -h, --help              Show help.
 USAGE
 }
@@ -80,11 +81,14 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" ]]; then
-  echo "Unsupported --only mode: $ONLY_MODE (expected functional or benchmark)" >&2
+if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" && "$ONLY_MODE" != "interference" ]]; then
+  echo "Unsupported --only mode: $ONLY_MODE (expected functional, benchmark or interference)" >&2
   exit 2
 fi
 
+# In development-only interference mode, two measurements are expected;
+# the historical 16/56 release suite remains unchanged until silicon review.
+[[ "$ONLY_MODE" == interference ]] && BENCHMARK_TOTAL=2
 [[ -n "$STM32CUBE_H7_ROOT" ]] || { usage >&2; exit 2; }
 STM32CUBE_H7_ROOT="$(cd "$STM32CUBE_H7_ROOT" 2>/dev/null && pwd)" || { echo "Invalid STM32CubeH7 root" >&2; exit 2; }
 export STM32CUBE_H7_ROOT
@@ -403,8 +407,19 @@ timing_case() {
     target="$(sed -n 's/^event_hz=[0-9][0-9]* target_samples=\([0-9][0-9]*\)$/\1/p' "$glog" | tail -n1)"
     error="$(awk -F= '/^error=[0-9]+$/ { print $2 }' "$glog" | tail -n1)"
     read -r min avg max < <(sed -n 's/^min=\([0-9][0-9]*\) cycles, avg=\([0-9][0-9]*\) cycles (sum\/count=[0-9][0-9]*), max=\([0-9][0-9]*\) cycles$/\1 \2 \3/p' "$glog" | tail -n1) || true
-    if ! grep -Fqx "RESULT: PASS" "$glog" || grep -qE 'hrt_error hit|timing example failure' "$glog" || [[ -z "$count" || -z "$target" || -z "$error" || -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" ]] || (( count != TIMING_SAMPLES || target != TIMING_SAMPLES || error != 0 || min > avg || avg > max )); then
+    if ! grep -Fqx "RESULT: PASS" "$glog" || ! grep -Fqx "case=$case" "$glog" || grep -qE 'hrt_error hit|timing example failure' "$glog" || [[ -z "$count" || -z "$target" || -z "$error" || -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" ]] || (( count != TIMING_SAMPLES || target != TIMING_SAMPLES || error != 0 || min > avg || avg > max )); then
       status=FAIL; notes="Automated timing acceptance failed."
+    elif [[ "$case" == irq_baseline || "$case" == irq_hp_nested ]]; then
+      local hp_count hp_work hp_min hp_avg hp_max
+      read -r hp_count hp_work < <(sed -n 's/^irq_hp_count=\([0-9][0-9]*\) hp_work_iterations=\([0-9][0-9]*\)$/\1 \2/p' "$glog" | tail -n1) || true
+      read -r hp_min hp_avg hp_max < <(sed -n 's/^irq_hp_handler=\([0-9][0-9]*\) \/ \([0-9][0-9]*\) \/ \([0-9][0-9]*\) cycles (min\/avg\/max)$/\1 \2 \3/p' "$glog" | tail -n1) || true
+      if [[ -z "${hp_count:-}" || -z "${hp_work:-}" || -z "${hp_min:-}" || -z "${hp_avg:-}" || -z "${hp_max:-}" ]] || \
+         { [[ "$case" == irq_baseline ]] && (( hp_count != 0 || hp_work != 0 || hp_max != 0 )); } || \
+         { [[ "$case" == irq_hp_nested ]] && (( hp_count != TIMING_SAMPLES || hp_work != 128 || hp_min == 0 || hp_min > hp_avg || hp_avg > hp_max )); }; then
+        status=FAIL; notes="Injected IRQ count/workload or nested-handler DWT range invalid."
+      else
+        notes="count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles; IRQ count=$hp_count, workload=$hp_work, IRQ handler min/avg/max=$hp_min/$hp_avg/$hp_max cycles."
+      fi
     else
       notes="count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles."
     fi
@@ -716,6 +731,13 @@ run_benchmarks() {
   sync_benchmark_case
 }
 
+# Development diagnostic until hardware A/B validity and interference
+# semantics are reviewed. Keep this OUT of the 16/56 release gate for now.
+run_irq_interference() {
+  timing_case irq_baseline "DWT controlled IRQ baseline timing"
+  timing_case irq_hp_nested "DWT nested high-priority IRQ timing"
+}
+
 run_all_tests() {
   run_functional_matrix
   run_benchmarks
@@ -730,6 +752,7 @@ else
   case "$ONLY_MODE" in
     functional) run_functional_matrix ;;
     benchmark) run_benchmarks ;;
+    interference) run_irq_interference ;;
     "") run_all_tests ;;
   esac
 fi
@@ -737,7 +760,7 @@ fi
 # Record types are explicit; display names have no effect on qualification.
 hrt_qual_count
 
-if [[ "$ONLY_MODE" == "benchmark" ]]; then
+if [[ "$ONLY_MODE" == "benchmark" || "$ONLY_MODE" == "interference" ]]; then
   FUNCTIONAL_NOT_RUN=$FUNCTIONAL_TOTAL
 else
   FUNCTIONAL_NOT_RUN=$((FUNCTIONAL_TOTAL - FUNCTIONAL_PASS - FUNCTIONAL_FAIL))
@@ -810,7 +833,7 @@ append_switch_breakdown_report
       if (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
-    benchmark)
+    benchmark|interference)
       if (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
@@ -886,7 +909,7 @@ case "$ONLY_MODE" in
   functional)
     (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
-  benchmark)
+  benchmark|interference)
     (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
   "")
