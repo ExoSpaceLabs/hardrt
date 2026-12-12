@@ -73,6 +73,8 @@ jobs:
           python3 scripts/mutex_blocking_bound.py --help >/dev/null
           bash -n scripts/package_stm32_qualification.sh
           bash -n scripts/finalize_release.sh
+          bash -n scripts/stm32_qualification_results.sh scripts/stm32_manual_test_full.sh scripts/test_stm32_qualification_results.sh
+          bash scripts/test_stm32_qualification_results.sh
           shellcheck scripts/package_stm32_qualification.sh scripts/finalize_release.sh
 
           run_dir="$RUNNER_TEMP/qualification-run"
