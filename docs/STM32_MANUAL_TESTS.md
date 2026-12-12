@@ -301,6 +301,33 @@ interference, all mutex-owner chain shapes and worst-case callback
 cost are not covered. The same-tick batch uses equal deadlines and
 one owner; more complex PI chains still require independent analysis.
 
+### Single-command v0.7 RT-gap diagnostic campaign
+
+To exercise all four independent development-only matrix families on a
+frozen commit with **one probe, one qualification report and one evidence ZIP**,
+run:
+
+```bash
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only rt-gaps --clean-builds --debug-timeout 180
+```
+
+This sequentially runs:
+
+- 4 FIFO timed event mass-wake images (W=1,8,16,32).
+- 4 reverse-deadline timed event mass-wake images (W=1,8,16,32).
+- 4 true same-tick timed semaphore expiry images (K=1,8,16,32).
+- 4 true same-tick timed mutex expiry/PI withdrawal images (K=1,8,16,32).
+
+**Expected:** board probe PASS, **16/16 diagnostic benchmarks PASS**,
+zero firmware errors, 16 verified flashes, **40 machine-readable timing
+metrics** in `timing_metrics.csv` (8 + 8 + 8 + 16), all sourced from the
+exact same HardRT revision and stored under one ZIP. The final CSV
+is fail-closed if any of the four sets is incomplete or inconsistent.
+This is **not the mandatory 16 functional + 56 benchmark release suite**,
+despite the coincidental number 16; no functional tests run in this mode.
+Rerun an individual `--only` mode above when diagnosing failures.
+
 ## Synchronization timing: integrated release matrix and scoped development shortcut
 
 The canonical full/unfiltered runner includes all 14 synchronization metrics
