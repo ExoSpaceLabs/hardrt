@@ -24,6 +24,46 @@ This is the canonical **release qualification** command. It owns build, flash, O
 
 The board probe always runs first. Only the default unfiltered mode is release-candidate evidence; filtered modes are development shortcuts.
 
+## v0.7 controlled higher-priority IRQ diagnostic (development only)
+
+Two new Cortex-M7 images compare *the same* TIM2 ISR software-timestamp
+to high-priority semaphore-waiter continuation path. They do **not** enter
+the existing mandatory 16-functional/56-metric release matrix yet.
+
+```bash
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only interference --clean-builds
+```
+
+This one command probes ST-LINK, builds/flashes the two images, executes
+10,000 samples each by default, checks error/status/count constraints,
+and generates a run-local `qualification.md` and `timing_metrics.csv`.
+Expected **development** verdict: probe PASS, 2/2 benchmark cases PASS,
+0 failures. The 16 functional cases are intentionally **NOT RUN**.
+This filtered run must **not** be published as a full release qualification.
+
+- `irq_baseline`: TIM2 interrupt at NVIC priority 12; external kernel tick
+  configuration (SysTick disabled); no artificial competing IRQ.
+- `irq_hp_nested`: the same TIM2 marker precedes software-pending an NVIC
+  TIM3 IRQ at priority 5. The higher-priority ISR must nest before TIM2
+  performs `hrt_sem_give_from_isr`. TIM3 executes 128 deterministic work
+  iterations and uses **no HardRT API**. One TIM3 execution per sample is
+  required, and the GDB record checks the exact execution count.
+- Result ABI records TIM3 payload min/avg/max as a separate submetric.
+  That payload measurement **excludes** its own stats-bookkeeping overhead,
+  while the end-to-end TIM2-to-task metric includes the complete
+  nested interrupt and bookkeeping.
+- Because software pending occurs *inside* TIM2, neither measurement
+  captures external hardware assertion-to-ISR-entry time, actual ISR-exit
+  timestamps, or an architectural worst-case blocking guarantee.
+  The two images should only be compared under identical board, clocks,
+  memory/cache/FPU configuration and other IRQ load.
+
+This is the first controlled interruption fixture for #51/#53, not
+completion of their higher-priority IRQ/BASEPRI interference or formal
+schedulability checklist. Physical validation and repeatability review
+are required before adopting it into the mandatory release matrix.
+
 ## Synchronization timing: integrated release matrix and scoped development shortcut
 
 The canonical full/unfiltered runner includes all 14 synchronization metrics
