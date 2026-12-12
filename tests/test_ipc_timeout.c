@@ -679,6 +679,110 @@ static void test_event_success_before_deadline(void) {
                     "successful event wake removed waiter");
 }
 
+#if HARDRT_APP_MAX_TASKS >= 5 && defined(HARDRT_TEST_HOOKS)
+/* Regression for the global delta queue's O(1) arbitrary unlink:
+ * insertion: W0 (20), W1 (15), W2 (10), W3 (5);
+ * sorted timer queue: W3 -> W2 -> W1 -> W0.
+ * Event set matches W0 (tail) and W2 (middle). W3 then expires at tick 5
+ * and W1 at tick 15, with their original absolute deadlines intact. */
+static uint32_t g_unlink_stacks[5][STACK_WORDS];
+static volatile hrt_wait_result_t g_unlink_results[4];
+static volatile hrt_tick_t g_unlink_ticks[4];
+static volatile int g_unlink_done;
+static volatile int g_unlink_integrity_ok;
+
+static void unlink_mixed_waiter(void *arg) {
+    const uint32_t index = (uint32_t)(uintptr_t)arg;
+    const hrt_tick_t deadline = (hrt_tick_t)(20u - index * 5u);
+    const hrt_event_bits_t mask = (index == 0u || index == 2u) ? 1u : 2u;
+    hrt_event_bits_t matched = 0u;
+    g_unlink_results[index] = hrt_event_wait_until(
+        &g_event, mask, HRT_EVENT_CLEAR_ON_EXIT, deadline, &matched);
+    g_unlink_ticks[index] = hrt_tick_now();
+    if (g_unlink_results[index] == HRT_WAIT_OK && matched != mask) {
+        g_unlink_integrity_ok = 0;
+    }
+    g_unlink_done++;
+    hrt_yield();
+}
+
+static void unlink_mixed_controller(void *arg) {
+    (void)arg;
+    if (g_event.wait_count != 4u ||
+        hrt__test_sleepq_links_valid() != 1) {
+        g_unlink_integrity_ok = 0;
+    }
+    if (hrt_event_set(&g_event, 1u) != 0 ||
+        g_event.wait_count != 2u ||
+        hrt__test_sleepq_links_valid() != 1) {
+        g_unlink_integrity_ok = 0;
+    }
+    for (uint32_t tick = 0u; tick < 16u; ++tick) {
+        hrt_tick_from_isr();
+        if (hrt__test_sleepq_links_valid() != 1) {
+            g_unlink_integrity_ok = 0;
+        }
+        hrt_yield();
+    }
+    stop_from_task();
+}
+
+static void test_delta_queue_middle_tail_unlink_preserves_expiries(void) {
+    hrt__test_reset_scheduler_state();
+    reset_fixture();
+    g_unlink_done = 0;
+    g_unlink_integrity_ok = 1;
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        g_unlink_results[i] = HRT_WAIT_ERROR;
+        g_unlink_ticks[i] = UINT32_MAX;
+    }
+    const hrt_config_t cfg = external_cfg(HRT_SCHED_PRIORITY);
+    T_ASSERT_EQ_INT(HRT_OK, hrt_init(&cfg),
+                    "init middle/tail timeout-unlink regression");
+    T_ASSERT_TRUE(hrt__test_sleepq_links_valid() == 1,
+                  "empty delta queue has consistent detached nodes");
+
+    const hrt_task_attr_t waiter = { .priority = HRT_PRIO0, .timeslice = 0u };
+    const hrt_task_attr_t driver = { .priority = HRT_PRIO1, .timeslice = 0u };
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        T_ASSERT_TRUE(hrt_create_task(
+                          unlink_mixed_waiter, (void *)(uintptr_t)i,
+                          g_unlink_stacks[i], STACK_WORDS, &waiter) >= 0,
+                      "created mixed-deadline waiter");
+    }
+    T_ASSERT_TRUE(hrt_create_task(
+                      unlink_mixed_controller, NULL, g_unlink_stacks[4],
+                      STACK_WORDS, &driver) >= 0,
+                  "created mixed-deadline driver");
+    hrt_start();
+
+    T_ASSERT_EQ_INT(1, g_unlink_integrity_ok,
+                    "delta queue links and timer membership remain consistent");
+    T_ASSERT_EQ_INT(4, g_unlink_done,
+                    "all event-satisfied or expired waiters resumed");
+    T_ASSERT_EQ_INT(HRT_WAIT_OK, g_unlink_results[0],
+                    "event wake removed timeout tail");
+    T_ASSERT_EQ_INT(HRT_WAIT_OK, g_unlink_results[2],
+                    "event wake removed timeout middle");
+    T_ASSERT_EQ_INT(HRT_WAIT_TIMEOUT, g_unlink_results[3],
+                    "earliest unaffected timeout expires");
+    T_ASSERT_EQ_INT(HRT_WAIT_TIMEOUT, g_unlink_results[1],
+                    "later unaffected timeout expires");
+    T_ASSERT_EQ_UINT(0u, g_unlink_ticks[0],
+                     "tail cancellation did not advance tick");
+    T_ASSERT_EQ_UINT(0u, g_unlink_ticks[2],
+                     "middle cancellation did not advance tick");
+    T_ASSERT_EQ_UINT(5u, g_unlink_ticks[3],
+                     "head timeout retains absolute deadline after unlink");
+    T_ASSERT_EQ_UINT(15u, g_unlink_ticks[1],
+                     "successor timeout retains absolute deadline after unlink");
+    T_ASSERT_EQ_INT(0, g_event.wait_count,
+                    "mixed event waiters all detached");
+    T_ASSERT_EQ_INT(1, hrt__test_sleepq_links_valid(),
+                    "fully drained delta queue has no stale predecessor links");
+}
+#endif
+
 static void notify_wait_success_waiter(void *arg) {
     (void)arg;
     g_task_id = hrt__get_current();
@@ -1052,6 +1156,9 @@ static const test_case_t CASES[] = {
     {"IPC timeout: all primitive expiry paths unlink", test_all_primitive_timeout_unlink_paths},
     {"IPC timeout: mutex succeeds before deadline", test_mutex_success_before_deadline},
     {"IPC timeout: event succeeds before deadline", test_event_success_before_deadline},
+#if HARDRT_APP_MAX_TASKS >= 5 && defined(HARDRT_TEST_HOOKS)
+    {"IPC timeout: middle/tail removal preserves delta expiries", test_delta_queue_middle_tail_unlink_preserves_expiries},
+#endif
     {"IPC timeout: notification wait succeeds before deadline", test_notification_wait_success_before_deadline},
     {"IPC timeout: notification take succeeds before deadline", test_notification_take_success_before_deadline},
     {"IPC timeout: timed queue receive rearms after barging", test_timed_queue_receive_rearms_after_barging},
