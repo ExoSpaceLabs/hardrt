@@ -307,8 +307,14 @@ def parse_timeout_batch(run: Path, source_sha: str,
         pi = re.search(
             r"^timeout_batch_owner_prio_pre=(\d+) post=(\d+)$",
             data, re.M)
+        donate = re.search(
+            r"^timeout_batch_pi_donate=count=(\d+) min=(\d+) "
+            r"avg=(\d+) max=(\d+) cycles$", data, re.M)
+        withdraw = re.search(
+            r"^timeout_batch_pi_withdraw=count=(\d+) min=(\d+) "
+            r"avg=(\d+) max=(\d+) cycles$", data, re.M)
         if any(record is None for record in
-               (meta, counts, inside, bracket, masks, pi)):
+               (meta, counts, inside, bracket, masks, pi, donate, withdraw)):
             raise ValueError(f"{path.name}: incomplete batch expiry schema")
         mode, waiters, samples, err = (int(x) for x in meta.groups())
         irqs, wakes, rearmed, tick, owner = (
@@ -317,6 +323,8 @@ def parse_timeout_batch(run: Path, source_sha: str,
         blo, bavg, bhi, bcount = (int(x) for x in bracket.groups())
         before, restored = (int(x) for x in masks.groups())
         pi_before, pi_after = (int(x) for x in pi.groups())
+        dc, dmin, davg, dmax = (int(x) for x in donate.groups())
+        wc, wmin, wavg, wmax = (int(x) for x in withdraw.groups())
         if (mode != int(mutex) or waiters != expected or
                 samples != target_samples or err != 0 or
                 irqs != samples or wakes != waiters * samples or
@@ -326,7 +334,15 @@ def parse_timeout_batch(run: Path, source_sha: str,
                 blo < lo or bavg < avg or bhi < hi or
                 blo > bavg or bavg > bhi or
                 before != 0 or restored != 0 or
-                pi_before != (0 if mutex else 2) or pi_after != 2):
+                pi_before != (0 if mutex else 2) or pi_after != 2 or
+                (mutex and (
+                    dc != waiters * (samples + 1) or
+                    wc != waiters * samples or
+                    dmin == 0 or dmin > davg or davg > dmax or
+                    wmin == 0 or wmin > wavg or wavg > wmax)) or
+                (not mutex and (dc != 0 or wc != 0 or
+                                any((dmin, davg, dmax,
+                                     wmin, wavg, wmax))))):
             raise ValueError(f"{path.name}: count/mask/PI or bracket mismatch")
         case = f"timeout_batch_{primitive}_{expected}"
         source = str(path.relative_to(run))
@@ -334,6 +350,13 @@ def parse_timeout_batch(run: Path, source_sha: str,
                         "crit", source_sha, hz, samples, lo, avg, hi, source))
         rows.append(row(case, "tick_expiry_basepri_raise_restore_bracket",
                         "crit", source_sha, hz, samples, blo, bavg, bhi, source))
+        if mutex:
+            rows.append(row(case, "mutex_pi_donation_propagation",
+                            "crit", source_sha, hz, dc,
+                            dmin, davg, dmax, source))
+            rows.append(row(case, "mutex_pi_timeout_withdrawal_propagation",
+                            "crit", source_sha, hz, wc,
+                            wmin, wavg, wmax, source))
     return rows
 
 
@@ -607,6 +630,12 @@ def self_test() -> None:
                     "timeout_batch_bracket=min=108 avg=128 max=148 cycles profiled=8\n"
                     "timeout_batch_basepri_pre=0 restored=0\n"
                     f"timeout_batch_owner_prio_pre={pi_before} post=2\n"
+                    f"timeout_batch_pi_donate=count={w * 9 if mode_value else 0} "
+                    f"min={100 if mode_value else 0} avg={120 if mode_value else 0} "
+                    f"max={140 if mode_value else 0} cycles\n"
+                    f"timeout_batch_pi_withdraw=count={w * 8 if mode_value else 0} "
+                    f"min={100 if mode_value else 0} avg={120 if mode_value else 0} "
+                    f"max={140 if mode_value else 0} cycles\n"
                     "RESULT: PASS\n", encoding="utf-8")
             output = run / f"timeout_batch_{primitive}_cli.csv"
             cli = subprocess.run(
@@ -619,12 +648,18 @@ def self_test() -> None:
             assert cli.returncode == 0, cli.stderr
             with output.open(newline="", encoding="utf-8") as file:
                 rows = list(csv.DictReader(file))
-            assert len(rows) == 8
+            assert len(rows) == (16 if mode_value else 8)
             assert {x["case"] for x in rows} == {
                 f"timeout_batch_{primitive}_{w}" for w in EVENT_TIMED_WAITERS}
-            assert {x["metric"] for x in rows} == {
+            assert {x["metric"] for x in rows} == ({
                 "tick_expiry_critical_interior",
-                "tick_expiry_basepri_raise_restore_bracket"}
+                "tick_expiry_basepri_raise_restore_bracket",
+                "mutex_pi_donation_propagation",
+                "mutex_pi_timeout_withdrawal_propagation"
+            } if mode_value else {
+                "tick_expiry_critical_interior",
+                "tick_expiry_basepri_raise_restore_bracket"
+            })
             target = raw / f"timeout_batch_{primitive}_32_gdb.log"
             good = target.read_text(encoding="utf-8")
             target.write_text(
