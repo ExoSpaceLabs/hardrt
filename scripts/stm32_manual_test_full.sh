@@ -37,7 +37,8 @@ Modes:
   no --only            Run the mandatory release baseline: all 16 functional and 56 benchmark metrics.
   --only functional    Run only functional hardware validation.
   --only benchmark     Run the 56 physically qualified baseline benchmark metrics.
-  --only interference  Run just the two NEW opt-in IRQ A/B scenarios; NOT release evidence.
+  --only interference  Run the two nested-IRQ A/B cases (development only).
+  --only masking       Run three new BASEPRI/priority-IRQ response cases (development only).
 
 The board probe is a prerequisite and is always run.
 
@@ -56,7 +57,8 @@ Options:
   --openocd-scripts DIR   OpenOCD scripts directory.
   --clean-builds          Remove known generated build/install directories before qualification.
   --no-clean-builds       Never offer pre-run generated-build cleanup.
-  --only MODE             MODE is functional, benchmark or interference. Omit for full suite.
+  --only MODE             MODE is functional, benchmark, interference or masking.
+                          Omit for the mandatory full release suite.
   -h, --help              Show help.
 USAGE
 }
@@ -81,14 +83,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" && "$ONLY_MODE" != "interference" ]]; then
-  echo "Unsupported --only mode: $ONLY_MODE (expected functional, benchmark or interference)" >&2
+if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" && "$ONLY_MODE" != "interference" && "$ONLY_MODE" != "masking" ]]; then
+  echo "Unsupported --only mode: $ONLY_MODE (expected functional, benchmark, interference or masking)" >&2
   exit 2
 fi
 
 # In development-only interference mode, two measurements are expected;
 # the historical 16/56 release suite remains unchanged until silicon review.
 [[ "$ONLY_MODE" == interference ]] && BENCHMARK_TOTAL=2
+[[ "$ONLY_MODE" == masking ]] && BENCHMARK_TOTAL=3
 [[ -n "$STM32CUBE_H7_ROOT" ]] || { usage >&2; exit 2; }
 STM32CUBE_H7_ROOT="$(cd "$STM32CUBE_H7_ROOT" 2>/dev/null && pwd)" || { echo "Invalid STM32CubeH7 root" >&2; exit 2; }
 export STM32CUBE_H7_ROOT
@@ -738,6 +741,44 @@ run_irq_interference() {
   timing_case irq_hp_nested "DWT nested high-priority IRQ timing"
 }
 
+# Development-only BASEPRI response and priority-ceiling pilot. Three case
+# metrics in a single firmware flash; not part of the full 16/56 release suite.
+run_basepri_masking() {
+  local prefix=basepri_masking
+  local elf="$ROOT_DIR/examples/hardrt_h755_basepri_timing/build-cortex_m/hardrt_h755_basepri_timing.elf"
+  local glog="$RAW/${prefix}_gdb.log"
+  local error="" label line status notes
+  echo; echo "========== Controlled BASEPRI IRQ response (3 cases) =========="
+  if ! run_logged "$RAW/${prefix}_build_flash.log" \
+      bash "$ROOT_DIR/scripts/build-lib-stm32h7xx-basepri-timing.sh" --samples "$TIMING_SAMPLES"; then
+    error="BASEPRI diagnostic firmware build/flash failed."
+  elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/basepri_masking_timing.dbg" "$prefix"; then
+    error="GDB BASEPRI timing case timed out or failed."
+  elif ! python3 "$ROOT_DIR/scripts/summarize_stm32_timing.py" \
+      --run-dir "$RUN_DIR" \
+      --output "$RAW/basepri_masking_metrics.csv" \
+      --source-sha "$SHA" --samples "$TIMING_SAMPLES" --mode masking; then
+    error="Malformed BASEPRI masking CSV / NVIC priority or DWT evidence."
+  fi
+  for label in low_unmasked low_masked high_masked; do
+    status=PASS
+    notes=""
+    if [[ -n "$error" ]]; then
+      status=FAIL
+      notes="$error"
+    else
+      line="$(grep -F "masking_result=$label " "$glog" | tail -n1)"
+      notes="$line"
+      if [[ "$label" == low_masked ]]; then
+        notes="$notes; $(grep '^masking_work=' "$glog" | tail -n1)"
+      fi
+    fi
+    record "DWT BASEPRI ${label} IRQ response" "$status" \
+      "Software NVIC pending to first C-level IRQ marker; recorded count, masking state, work and cycle ranges agree with the requested case." \
+      "raw/basepri_masking_*.log; raw/basepri_masking_metrics.csv" "$notes" benchmark
+  done
+}
+
 run_all_tests() {
   run_functional_matrix
   run_benchmarks
@@ -753,6 +794,7 @@ else
     functional) run_functional_matrix ;;
     benchmark) run_benchmarks ;;
     interference) run_irq_interference ;;
+    masking) run_basepri_masking ;;
     "") run_all_tests ;;
   esac
 fi
@@ -760,7 +802,7 @@ fi
 # Record types are explicit; display names have no effect on qualification.
 hrt_qual_count
 
-if [[ "$ONLY_MODE" == "benchmark" || "$ONLY_MODE" == "interference" ]]; then
+if [[ "$ONLY_MODE" == "benchmark" || "$ONLY_MODE" == "interference" || "$ONLY_MODE" == "masking" ]]; then
   FUNCTIONAL_NOT_RUN=$FUNCTIONAL_TOTAL
 else
   FUNCTIONAL_NOT_RUN=$((FUNCTIONAL_TOTAL - FUNCTIONAL_PASS - FUNCTIONAL_FAIL))
@@ -833,7 +875,7 @@ append_switch_breakdown_report
       if (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
-    benchmark|interference)
+    benchmark|interference|masking)
       if (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
@@ -909,7 +951,7 @@ case "$ONLY_MODE" in
   functional)
     (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
-  benchmark|interference)
+  benchmark|interference|masking)
     (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
   "")

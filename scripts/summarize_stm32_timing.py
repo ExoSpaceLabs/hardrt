@@ -148,11 +148,74 @@ def parse_periodic(run: Path, source_sha: str
                 str(path.relative_to(run)))]
 
 
-def export(run: Path, output: Path, source_sha: str,
-           target_samples: int, mode: str) -> int:
+MASKING_NAMES = ("low_unmasked", "low_masked", "high_masked")
+MASKING_RESULT = re.compile(
+    r"^masking_result=([a-z_]+) count=(\d+) irq_count=(\d+) "
+    r"handler_basepri=(\d+) min=(\d+) avg=(\d+) max=(\d+)$", re.M,
+)
+
+
+def parse_masking(run: Path, source_sha: str, target_samples: int
+                  ) -> list[dict[str, str | int]]:
+    """Fail closed on incomplete or mislabeled masked/unmasked IRQ evidence."""
+    path = run / "raw" / "basepri_masking_gdb.log"
+    if not path.is_file():
+        raise ValueError(f"missing BASEPRI masking GDB evidence: {path}")
+    data = path.read_text(encoding="utf-8", errors="replace")
+    if len(re.findall(r"^RESULT: PASS$", data, re.M)) != 1:
+        raise ValueError("BASEPRI masking image missing unique PASS")
+    if int(field(data, r"^masking_samples=(\d+) error=\d+$",
+                 "masking samples")) != target_samples:
+        raise ValueError("BASEPRI masking image sample count mismatch")
+    if int(field(data, r"^masking_samples=\d+ error=(\d+)$",
+                 "masking firmware error")) != 0:
+        raise ValueError("BASEPRI masking firmware error is nonzero")
+    hz = int(field(data, r"^SystemCoreClock=(\d+) Hz$", "masking clock"))
+    config = re.search(
+        r"^masking_config=ceiling_basepri=(\d+) low_priority=(\d+) "
+        r"high_priority=(\d+) work_iterations=(\d+) final_basepri=(\d+)$",
+        data, re.M,
+    )
+    if config is None:
+        raise ValueError("missing BASEPRI masking NVIC/critical-section setup")
+    ceiling, low_prio, high_prio, work_count, final_mask = (
+        int(value) for value in config.groups())
+    if (ceiling <= 0 or low_prio != high_prio + 2 or
+            work_count != 128 or final_mask != 0):
+        raise ValueError("invalid BASEPRI IRQ priorities, work or final mask")
+    records = MASKING_RESULT.findall(data)
+    if len(records) != len(MASKING_NAMES):
+        raise ValueError("BASEPRI masking result matrix incomplete or duplicated")
+    origin = str(path.relative_to(run))
+    rows = []
+    for expected_name, record in zip(MASKING_NAMES, records):
+        name, count, irq_count, observed_mask, lo, avg, hi = record
+        count, irq_count, observed_mask, lo, avg, hi = map(
+            int, (count, irq_count, observed_mask, lo, avg, hi))
+        expected_mask = ceiling if expected_name == "high_masked" else 0
+        if (name != expected_name or count != target_samples or
+                irq_count != target_samples or
+                observed_mask != expected_mask or lo == 0):
+            raise ValueError(f"invalid BASEPRI masking count/IRQ state: {name}")
+        rows.append(row("basepri_" + name, "nvic_pend_to_irq_c_entry",
+                        "none", source_sha, hz, count, lo, avg, hi, origin))
+    work = re.search(
+        r"^masking_work=min=(\d+) avg=(\d+) max=(\d+)$", data, re.M)
+    if work is None:
+        raise ValueError("missing BASEPRI synthetic masked-work duration")
+    lo, avg, hi = (int(value) for value in work.groups())
+    if lo == 0:
+        raise ValueError("BASEPRI masked-work duration must be positive")
+    rows.append(row("basepri_low_masked", "synthetic_masked_work",
+                    "none", source_sha, hz, target_samples,
+                    lo, avg, hi, origin))
+    return rows
+
+
+
+def parse_standard_timing(run: Path, source_sha: str,
+                          target_samples: int) -> list[dict[str, str | int]]:
     raw = run / "raw"
-    if not raw.is_dir():
-        raise ValueError(f"missing raw directory: {raw}")
     results: list[dict[str, str | int]] = []
     for pattern in ("timing_*_gdb.log", "tick_*_gdb.log"):
         for path in sorted(raw.glob(pattern)):
@@ -174,6 +237,19 @@ def export(run: Path, output: Path, source_sha: str,
                 results.extend(parse_timing(path, run, source_sha, target_samples))
     results.extend(parse_sync(run, source_sha, target_samples))
     results.extend(parse_periodic(run, source_sha))
+    return results
+
+
+def export(run: Path, output: Path, source_sha: str,
+           target_samples: int, mode: str) -> int:
+    raw = run / "raw"
+    if not raw.is_dir():
+        raise ValueError(f"missing raw directory: {raw}")
+    results: list[dict[str, str | int]] = []
+    if mode == "masking":
+        results.extend(parse_masking(run, source_sha, target_samples))
+    else:
+        results.extend(parse_standard_timing(run, source_sha, target_samples))
     if mode != "functional" and not results:
         raise ValueError("no hardware timing records to export")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -239,6 +315,50 @@ def self_test() -> None:
             raise AssertionError("incorrect IRQ sample count accepted")
         (raw / "timing_irq_baseline_gdb.log").unlink()
         (raw / "timing_irq_hp_nested_gdb.log").unlink()
+        # Production CLI roundtrip: --mode masking must be accepted by
+        # argparse, not merely by the private export() helper.
+        (raw / "timing_yield_switch_gdb.log").unlink()
+        (raw / "basepri_masking_gdb.log").write_text(
+            "SystemCoreClock=64000000 Hz\n"
+            "masking_samples=8 error=0\n"
+            "masking_config=ceiling_basepri=80 low_priority=6 "
+            "high_priority=4 work_iterations=128 final_basepri=0\n"
+            "masking_result=low_unmasked count=8 irq_count=8 "
+            "handler_basepri=0 min=100 avg=120 max=130\n"
+            "masking_result=low_masked count=8 irq_count=8 "
+            "handler_basepri=0 min=400 avg=420 max=430\n"
+            "masking_result=high_masked count=8 irq_count=8 "
+            "handler_basepri=80 min=100 avg=120 max=130\n"
+            "masking_work=min=300 avg=320 max=330\n"
+            "RESULT: PASS\n", encoding="utf-8")
+        cli_output = run / "basepri_cli.csv"
+        cli = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()),
+             "--run-dir", str(run), "--output", str(cli_output),
+             "--source-sha", "abc", "--samples", "8",
+             "--mode", "masking"],
+            check=False, capture_output=True, text=True,
+        )
+        assert cli.returncode == 0, cli.stderr
+        with cli_output.open(newline="", encoding="utf-8") as file:
+            csv_rows = list(csv.DictReader(file))
+        assert len(csv_rows) == 4
+        assert {item["case"] for item in csv_rows} == {
+            "basepri_low_unmasked", "basepri_low_masked",
+            "basepri_high_masked"}
+        (raw / "basepri_masking_gdb.log").write_text(
+            (raw / "basepri_masking_gdb.log").read_text(
+                encoding="utf-8").replace(
+                    "masking_result=high_masked count=8",
+                    "masking_result=high_masked count=7"),
+            encoding="utf-8")
+        try:
+            export(run, cli_output, "abc", 8, "masking")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("incorrect BASEPRI IRQ sample count accepted")
+        (raw / "basepri_masking_gdb.log").unlink()
         (raw / "timing_yield_switch_gdb.log").write_text("RESULT: FAIL\n")
         try:
             export(run, output, "abc", 8, "benchmark")
@@ -254,7 +374,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--samples", type=int)
-    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference"),
+    parser.add_argument("--mode", choices=("all", "functional", "benchmark", "interference", "masking"),
                         default="all")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()

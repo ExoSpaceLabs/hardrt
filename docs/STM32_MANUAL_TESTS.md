@@ -65,6 +65,62 @@ completion of their higher-priority IRQ/BASEPRI interference or formal
 schedulability checklist. Physical validation and repeatability review
 are required before adopting it into the mandatory release matrix.
 
+## v0.7 BASEPRI critical-section / IRQ-entry diagnostic (development only)
+
+This additional Cortex-M7 fixture verifies the **priority-ceiling behavior** and
+measures an artificial interrupt-arrival-to-C-handler-marker interval with and
+without a controlled masked critical section. Its three samples/scenarios are
+**not** part of the mandatory 16-functional/56-metric release matrix yet.
+
+```bash
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only masking --clean-builds
+```
+
+The runner probes the target, builds/flashes one dedicated firmware image,
+collects 10,000 samples in each of the following three cases, verifies
+GDB/firmware status and NVIC/BASEPRI metadata, and writes
+`qualification.md` and `timing_metrics.csv` in the usual untracked run folder:
+
+- `low_unmasked`: pend TIM3 at NVIC priority **one below HardRT's
+  actual runtime BASEPRI ceiling** (numerically `ceiling + 1`) with no
+  critical section. The IRQ must enter with BASEPRI zero.
+- `low_masked`: pend the **same TIM3** while a HardRT critical section
+  has raised BASEPRI. Confirm it remains pending during 128 synthetic
+  CPU-work iterations and runs only after the outer critical-section exit.
+  The handler must see restored BASEPRI zero.
+- `high_masked`: pend TIM2 at NVIC priority **one above the ceiling**
+  (numerically `ceiling - 1`) while the same critical mask is active.
+  It must run with the actual ceiling still installed, without calling
+  any kernel API from the ISR.
+
+The program selects priorities from the **runtime** BASEPRI threshold, checks
+the actual interrupt count and observed BASEPRI in each case, and records
+the software timestamp-to-first-C-level-handler-marker DWT interval. The
+masked-work duration is a separate fourth diagnostic CSV row. All three
+cases must reach the requested sample count and emit a unique PASS.
+
+**Expected development result:** board probe PASS, 3/3 benchmark cases PASS,
+0 failures. The 16 functional contracts intentionally remain NOT RUN.
+`--only masking` is never valid full release qualification evidence.
+
+**Interpretation:** no external interrupt assertion is instrumented.
+The timestamp precedes `NVIC_SetPendingIRQ()`, and the handler marker is
+inside C after exception entry/prologue. The measured masked response
+includes software pending, synthetic work, stats bookkeeping, priority
+mask release, exception entry and compiler/port overhead; it is **not**
+a WCET bound, representative application critical-section limit, or
+kernel-independent interrupt latency. No claims about real peripheral
+arrival-to-ISR response or arbitrary nested IRQ workloads follow from it.
+The fixture uses the uninstrumented HardRT production library,
+SysTick-disabled external tick configuration, and two software-pended
+interrupts; it must still be physically tested on the NUCLEO-H755ZI-Q.
+
+This is incremental evidence for #51/#53. The existing BASEPRI *functional*
+contract and its production hardware validation remain separate. Broader
+interference scenarios, complete build/cache/FPU/memory metadata, and
+analytical blocking bounds remain open.
+
 ## Synchronization timing: integrated release matrix and scoped development shortcut
 
 The canonical full/unfiltered runner includes all 14 synchronization metrics
