@@ -1,3 +1,106 @@
+# HardRT v0.7.0 Release Notes
+
+HardRT 0.7.0 is a **pre-1.0 minor release candidate** focused on bounded
+Cortex-M kernel operation costs, timeout-queue scalability, and reproducible
+STM32H755 timing characterization. It builds on the 0.6.0 deadline, mutex
+priority-inheritance and periodic-release contracts.
+
+**Release qualification status:** PENDING the final unfiltered
+NUCLEO-H755ZI-Q CM7 **16/16 functional + 56/56 benchmark metric** run
+on the frozen versioned `develop` commit. The prior 16/16 developmental
+timing-gap scenarios and historical 0.6 hardware results are **not**
+substitutes. The exact qualified source SHA, clock/toolchain configuration
+and final PASS verdict must be recorded here **after** the full board run,
+before promotion to `main`.
+
+## Kernel changes
+
+- Replaced arbitrary timeout-queue cancellation's linear search with private
+  per-task predecessor links. Cancellation is **O(1)** in queue traversal
+  work; delta-ordered timeout insertion remains **O(N)**. Equal-deadline
+  ordering, successor delta accounting, ISR-safe serialization and timed IPC
+  wake semantics are retained. The private queue costs one additional
+  `uint8_t` per task slot, including the idle slot.
+- Added deterministic hosted regression checks for timer list membership,
+  middle/tail cancellation, exact surviving expiration deadlines and
+  simultaneous timed mutex expiry with correct priority donation withdrawal.
+- Maintained the statically bounded transitive mutex PI design, fixed-priority
+  scheduling contract and no-heap kernel-runtime policy. The timeout-queue
+  optimization does not imply a bound on application mutex holding time.
+
+## Timing, qualification and tooling
+
+- Expanded the mandatory STM32H755 hardware benchmark baseline from
+  **52 to 56 metrics** (43 build/flash images). The additional scheduler,
+  context-switch and handoff diagnostics are folded into the standard
+  release-grade hardware runner, which must be invoked **without `--only`**.
+- Added diagnostic-only IRQ interference, BASEPRI priority-ceiling,
+  timed event mass-wake, adverse deadline ordering, and same-tick
+  semaphore/mutex timeout-expiry measurements. The `--only rt-gaps`
+  development campaign has **16 independently flashed cases and 40 measured
+  metrics** at K/W=1,8,16,32; this is **separate from** and does not expand
+  the required 16/56 release suite.
+- Extended optional Cortex-M DWT profiling to record both
+  inside-critical execution and a **pre-BASEPRI-raise through
+  post-restore/barrier bracket**. The bracket includes instrumentation and
+  potentially post-restore delay. Optional PI profiling measures individual
+  priority-propagation donation and withdrawal calls. The normal kernel
+  library builds with these diagnostics **disabled**.
+- Fail-closed CSV/GDB evidence extraction, fixed-source audit of Cortex-M
+  critical entry sites, hosted UBSan/signal stress and ARM cross-build
+  checks support reproduction and detection of incomplete test records.
+
+## Timing limits and deployment considerations
+
+This release does **not** certify universal worst-case execution time (WCET),
+interrupt masking time, application task response or schedulability.
+Measurements are workload/configuration-specific observations, not analytical
+upper bounds. Hardware IRQ assertion-to-handler time and all PendSV assembly
+masking components are not completely covered by the new DWT bracket.
+The conditional mutex blocking-budget model still requires independently
+justified application hold-time `H`, dispatch `D`, scheduler and interference
+assumptions; global round-robin remains outside the priority-inheritance
+blocking guarantee.
+
+An intentionally high-contention diagnostic with **32 timed mutex waiters
+expiring on one tick** at **64 MHz** measured an **average** instrumented
+BASEPRI raise/restore bracket of **78,599 cycles (1,228.11 µs)**.
+This exceeds a nominal 1 ms tick interval *for that benchmark setup*,
+not for every application. Core frequency, memory/cache/flash placement,
+IRQ workload, mutex use and actual application scheduling budgets all matter.
+A faster clock may help but does not itself establish a worst-case bound.
+Integrators must size task and contention capacity to their required
+latency budget.
+
+Further PI recomputation/batching optimization is intentionally deferred
+to **0.8.x** ([#123](https://github.com/ExoSpaceLabs/hardrt/issues/123)).
+Ongoing system-specific response-time evidence remains tracked in
+[#51](https://github.com/ExoSpaceLabs/hardrt/issues/51),
+[#52](https://github.com/ExoSpaceLabs/hardrt/issues/52),
+[#53](https://github.com/ExoSpaceLabs/hardrt/issues/53) and
+[#54](https://github.com/ExoSpaceLabs/hardrt/issues/54).
+These open issues do not negate the boundedness of source algorithms but
+prevent stronger unqualified timing claims.
+
+## Compatibility and release procedure
+
+The canonical installed CMake package/targets remain `HardRT`,
+`HardRT::hardrt`, and optional `HardRT::hardrtpp`; new consumers should
+use `find_package(HardRT 0.7 REQUIRED)`. Public C API and major
+synchronization behavior are intended to remain compatible with the 0.6
+source line. As with all pre-1.0 **minor** releases, binary/layout
+compatibility with 0.6.x is **not guaranteed**. Rebuild consumers against
+the matching headers and library.
+
+Software publication is deliberately blocked until the final clean
+versioned `develop` source passes Documentation, Signal stress, Linux/ARM
+CI and the complete unfiltered physical H755 16/56 qualification. After
+explicit review, promotion to `main` triggers the existing guarded
+`0.7.0` tag, native amd64/arm64 and Cortex-M packages, checksums and
+GitHub Release automatically.
+
+---
+
 # HardRT v0.6.0 Release Notes
 
 HardRT 0.6.0 is a pre-1.0 minor release focused on statically bounded
