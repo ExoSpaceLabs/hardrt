@@ -108,6 +108,9 @@ REQUIRED_PATTERNS: dict[str, tuple[str, ...]] = {
         r"g_basepri_prev",
         r"g_bench_cs_start = HRT_DWT_CYCCNT",
         r"const uint32_t masked_end = HRT_DWT_CYCCNT",
+        r"g_bench_cs_bracket_start = HRT_DWT_CYCCNT",
+        r"const uint32_t bracket_end = HRT_DWT_CYCCNT",
+        r"hrt__bench_cs_last_restored_basepri = _get_BASEPRI\(\)",
     ),
     "src/port/cortex_m/hrt_pendsv_handler.s": (
         r"msr\s+BASEPRI_MAX",

@@ -47,7 +47,7 @@ The suite covers:
 - runtime policy/default-slice updates;
 - semaphore, queue, mutex, and external-tick contracts;
 - shared absolute-tick IPC timeouts, event/notification timed variants, deadline wrap and wake-vs-expiry serialization;
-- bounded transitive mutex priority inheritance, timeout donation withdrawal, chain-cycle rejection and scheduler-policy interaction;
+- bounded transitive mutex priority inheritance, timeout donation withdrawal, chain-cycle rejection and scheduler-policy interaction; a new **same-tick batch** regression verifies three high-priority timed mutex waiters all expire together, owner priority returns from donated 0 to base 2, and no waiter remains linked;
 - phase-preserving periodic absolute release and late deadline diagnostics;
 - queue wake policy/barging/waiter-overflow edges;
 - event wait-any/wait-all, retained/clear-on-exit bits, overlapping/multiple waiters, invalid masks, pre-set events, and repeated set/clear cycles;

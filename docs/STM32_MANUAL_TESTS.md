@@ -121,7 +121,7 @@ contract and its production hardware validation remain separate. Broader
 interference scenarios, complete build/cache/FPU/memory metadata, and
 analytical blocking bounds remain open.
 
-## v0.7 timed event mass-wake critical interior (development-only)
+## v0.7 timed event mass-wake paired BASEPRI windows (development-only)
 
 `--only event-timed` is a new H755 diagnostic that compares event flag
 wakeups with **1, 8, 16 and 32 actual blocked timed waiters**. It is not
@@ -145,31 +145,42 @@ The next sample begins only when all W waiters have re-blocked.
 The firmware asserts `W` registered waiters before every sample,
 one ISR event set, all W wakes, successful waiter re-arming, no stale event
 flags and exactly one profiled outer critical section in the set path.
-The GDB record validates min/average/max DWT cycles, error code,
-sample/IRQ/wake counts and profile count. CSV export rejects missing/invalid
-W=1/8/16/32 records and is covered by CLI-level self tests.
+The GDB record validates **two synchronized DWT windows** per event set:
+the original inside-critical interval, and a raise/restore **bracket**.
+The profile records per-sample min/average/max, paired sample counts, error
+code, IRQ/wake counts, and that BASEPRI was zero before entry and after
+restoration. CSV export rejects missing/invalid W=1/8/16/32 records and
+writes **8 metric rows for 4 images**. CLI-level regression tests reject
+wrong sample counts, missing bracket metadata, inverted ranges and
+incorrect adverse-order provenance.
 
 **Expected filtered result:** board probe PASS, 4/4 diagnostic benchmark
 cases PASS, 0 failures; 16 functional cases deliberately NOT RUN.
 For a first physical run, retain the default 10,000 samples and use
 `--debug-timeout 180` to allow for the 32-waiter workload.
 
-**Measurement boundary:** the existing opt-in critical-section DWT profile
-starts **after** the port has raised BASEPRI and stops **before** restoring
-it. This is the inside-critical interval of the event-set producer path,
-not full edge-to-edge masking time, true IRQ-entry response or a WCET
-upper bound. `W` is the number of real timed waiters, not idle task slots
-or merely configured capacity. The data are a diagnostic comparison for
-review against [the structural audit](CORTEXM_CRITICAL_SECTION_AUDIT.md);
-never use this mode as complete release qualification.
+**Measurement boundary:** the existing inside-critical DWT window starts
+**after** the port raises BASEPRI and ends **before** restoration.
+The additional bracket samples **immediately before** the BASEPRI_MAX raise
+and **after** restoring BASEPRI and the DSB/ISB barrier. It includes mask
+entry/exit and the corresponding profiled instructions, so its recorded
+duration is an **observed inclusive envelope** of the masked portion,
+not an exact hardware masked interval: an interrupt immediately after
+restoration can extend the bracket. Neither window includes true peripheral
+IRQ-arrival time or establishes WCET. The bracket is checked to be no shorter
+than the corresponding interior interval **on every individual sample**.
+`W` is the number of actual timed waiters, not configured idle slots.
+The data are diagnostics reviewed against
+[the structural audit](CORTEXM_CRITICAL_SECTION_AUDIT.md), not complete
+release qualification.
 
 ## v0.7 adversarial timed-event delta unlink (development-only)
 
 Follow-up to the physically qualified W=1/8/16/32 timed mass-wake pilot
 (PR #119). The earlier scenario uses equal future deadlines and wakes
 waiters in registration order. That normally unlinks the **head** of the
-sorted delta timeout queue; its near-linear observed costs do not exercise
-the source-level maximum traversal length.
+sorted delta timeout queue; those earlier pre-optimization measurements
+did not exercise the source-level maximum traversal length.
 
 This additional diagnostic uses the same event fixture and instrumented
 port, but `HRT_EVENT_TIMED_ADVERSE_ORDER=1` assigns each waiter a **unique
@@ -185,9 +196,12 @@ The deadlines remain in the future because the external tick is not
 driven. A controller checks the registration order on every iteration
 before software-pending TIM2; every waiter must wake successfully,
 return from its timed wait and re-arm before the next iteration.
-Given the reviewed intrusive delta-queue implementation, a complete
-mass-wake performs **W+(W-1)+...+1 = W(W+1)/2** timeout-list node
-visits in the adverse configuration, rather than repeated head removal.
+Before the production O(1) timer cancellation optimization merged in
+PR #121, this was an adverse scenario requiring
+**W+(W-1)+...+1 = W(W+1)/2** timeout-list search visits.
+On the current optimized `develop`, cancellation follows predecessor links
+and is O(1) regardless of deadline order; this test now serves as
+a regression against reintroducing deep-unlink amplification.
 
 ```bash
 ./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
@@ -202,14 +216,117 @@ four verified flashes and complete `timing_metrics.csv` with
 missing ordering marker. The existing `--only event-timed` continues
 to select `event_timed_adverse_order=0`.
 
-**Scope:** the opt-in port profiler records only the DWT cycle count
-between its post-BASEPRI-raise and pre-restore marker. No peripheral
-assertion time, mask-entry/exit edges, genuine timeout expiration,
-mutex donation, higher-priority interrupts or numerical WCET is
-measured here. Differences between FIFO and reverse-deadline
-samples are *observed* costs of two different valid workloads,
-not formal upper bounds. The diagnostic is never part of the
-mandatory 16-functional/56-benchmark release matrix.
+**Scope:** this diagnostic records both the legacy interior and the
+newly bracketed BASEPRI raise/restore interval. Neither is exact
+architectural masking time; no peripheral IRQ arrival, real timeout
+expiry, PI donation, higher-priority ISR interference or numeric WCET
+is established. The bracket can include unmasked post-restore delay.
+Differences between FIFO and reverse-deadline samples are *observed*
+costs, not formal upper bounds. This mode does not expand the mandatory
+16-functional/56-benchmark release matrix.
+
+## v0.7 simultaneous timed expiry and mutex PI withdrawal (development-only)
+
+`--only timeout-batch-sem` and `--only timeout-batch-mutex` exercise
+**actual** deadline expiry processing in a software-pended TIM2 ISR,
+not merely event satisfaction that cancels a future timeout.
+Both run at **K = 1, 8, 16, 32 actual blocked timed waiters** and
+10,000 synthetic external ticks per workload by default. The STM32
+TIM2 hardware timer is **not configured or running**.
+
+```bash
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only timeout-batch-sem --clean-builds --debug-timeout 180
+
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only timeout-batch-mutex --clean-builds --debug-timeout 180
+```
+
+All waiters have priority 0; one controller has base priority 2.
+In **sem** mode, each of K waiters calls `hrt_sem_take_until` on an
+empty semaphore with deadline `hrt_tick_now() + 1`.
+The controller software-pends a priority-12 TIM2 interrupt exactly once
+per sample. Its handler invokes `hrt_tick_from_isr` and asserts that
+the HardRT tick advanced by one, all K semaphore timeouts were unlinked,
+and exactly **one outer BASEPRI critical section** was profiled. Each
+woken task must observe `HRT_WAIT_TIMEOUT` and re-arm before the next
+tick. K genuine timeout callbacks therefore occur in one tick batch.
+
+In **mutex** mode, the controller owns a mutex and then spawns K
+priority-0 timed mutex waiters. It is priority-2 at creation; after
+these waiters block on the owned mutex, priority inheritance must
+donate priority **0** to the controller. TIM2 expiry removes all K
+waiters, invokes the real mutex timeout cancel callback, withdraws
+their donation and restores effective owner priority to **2** before
+the handler completes. Each waiter observes timeout, then re-arms
+and re-establishes the donation before the following sample.
+
+The diagnostic reads the private `_hrt_tcb_t` priority **only** to
+verify this controlled benchmark workload. No private TCB layout is
+exposed through the public HardRT headers or installed application
+API. A second diagnostic-only profile in `src/core/hardrt_mutex.c`
+samples the DWT cycle count of each **individual
+`propagate_locked(owner)` call** during timed lock donation, and
+during the timeout callback's withdrawal. This isolates PI propagation
+bookkeeping, but **not** the entire `hrt_mutex_lock_until` task-side
+critical section or owner dispatch/tenure. The prior contended
+handoff benchmark covers a different path.
+
+Each of the four physical images emits the two paired DWT metrics
+`tick_expiry_critical_interior` and
+`tick_expiry_basepri_raise_restore_bracket`. The semaphore mode
+produces **8 CSV rows** for 4 images. The mutex mode additionally
+emits per-propagation `mutex_pi_donation_propagation` and
+`mutex_pi_timeout_withdrawal_propagation` metrics, yielding **16
+CSV rows** for 4 images.
+
+The mutex donor profiler must observe exactly `K * (samples + 1)`
+donation calls (initial arming and re-arm after every tick), and
+`K * samples` withdrawal calls from true timeout callbacks.
+GDB/CSV rejects mismatched counts or nonpositive/inverted DWT ranges,
+missing initial/restored BASEPRI=0, K * samples timeout wakeups,
+incorrect final tick, or owner priority **0→2** in mutex mode
+(**2→2** in semaphore mode).
+
+**Expected filtered result per mode:** board probe PASS,
+4/4 diagnostic benchmarks PASS, 0 firmware errors, 16 functional
+tests deliberately NOT RUN. Both modes are separate development-only
+qualifications and never increase the mandatory 16/56 release suite.
+
+**Limitations:** the two values are instrumented interior and
+pre-raise-to-post-restore bracketing elapsed cycles, not exact
+architectural masking or WCET. The bracket may include unmasked
+post-restore delay. Real hardware timer arrival, arbitrary ISR
+interference, all mutex-owner chain shapes and worst-case callback
+cost are not covered. The same-tick batch uses equal deadlines and
+one owner; more complex PI chains still require independent analysis.
+
+### Single-command v0.7 RT-gap diagnostic campaign
+
+To exercise all four independent development-only matrix families on a
+frozen commit with **one probe, one qualification report and one evidence ZIP**,
+run:
+
+```bash
+./scripts/stm32_manual_test_full.sh /path/to/STM32CubeH7 \
+  --only rt-gaps --clean-builds --debug-timeout 180
+```
+
+This sequentially runs:
+
+- 4 FIFO timed event mass-wake images (W=1,8,16,32).
+- 4 reverse-deadline timed event mass-wake images (W=1,8,16,32).
+- 4 true same-tick timed semaphore expiry images (K=1,8,16,32).
+- 4 true same-tick timed mutex expiry/PI withdrawal images (K=1,8,16,32).
+
+**Expected:** board probe PASS, **16/16 diagnostic benchmarks PASS**,
+zero firmware errors, 16 verified flashes, **40 machine-readable timing
+metrics** in `timing_metrics.csv` (8 + 8 + 8 + 16), all sourced from the
+exact same HardRT revision and stored under one ZIP. The final CSV
+is fail-closed if any of the four sets is incomplete or inconsistent.
+This is **not the mandatory 16 functional + 56 benchmark release suite**,
+despite the coincidental number 16; no functional tests run in this mode.
+Rerun an individual `--only` mode above when diagnosing failures.
 
 ## Synchronization timing: integrated release matrix and scoped development shortcut
 
