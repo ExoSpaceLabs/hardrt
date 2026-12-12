@@ -45,8 +45,9 @@ This filtered run must **not** be published as a full release qualification.
 - `irq_baseline`: TIM2 interrupt at NVIC priority 12; external kernel tick
   configuration (SysTick disabled); no artificial competing IRQ.
 - `irq_hp_nested`: the same TIM2 marker precedes software-pending an NVIC
-  TIM3 IRQ at priority 5. The higher-priority ISR must nest before TIM2
-  performs `hrt_sem_give_from_isr`. TIM3 executes 128 deterministic work
+  TIM3 IRQ at priority 5. TIM2 first marks the semaphore waiter READY
+  and requests PendSV, then software-pends TIM3; the higher-priority ISR
+  must nest before the awakened task can dispatch. TIM3 executes 128 deterministic work
   iterations and uses **no HardRT API**. One TIM3 execution per sample is
   required, and the GDB record checks the exact execution count.
 - Result ABI records TIM3 payload min/avg/max as a separate submetric.
