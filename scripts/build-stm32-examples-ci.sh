@@ -126,6 +126,8 @@ build_app hardrt_h755_dwt_scheduler_decision "$ROOT_DIR/examples/hardrt_h755_dwt
 build_app hardrt_h755_dwt_yield_switch "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=yield_switch -DHARDRT_TIMING_TARGET_SAMPLES=8
 build_app hardrt_h755_dwt_sem_task_handoff "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=sem_task_handoff -DHARDRT_TIMING_TARGET_SAMPLES=8
 build_app hardrt_h755_dwt_mutex_pi_handoff "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=mutex_pi_handoff -DHARDRT_TIMING_TARGET_SAMPLES=8
+build_app hardrt_h755_dwt_irq_baseline "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=irq_baseline -DHARDRT_TIMING_TARGET_SAMPLES=8
+build_app hardrt_h755_dwt_irq_hp_nested "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=irq_hp_nested -DHARDRT_TIMING_TARGET_SAMPLES=8
 SCHED_BUILD="$ROOT_DIR/build-cortex_m-timing-scheduler-ci"
 SCHED_INSTALL="$ROOT_DIR/install-cortexm-timing-scheduler-ci"
 configure_timing_library "$SCHED_BUILD" "$SCHED_INSTALL" \
