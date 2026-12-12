@@ -849,6 +849,7 @@ run_timed_event_masks() {
 # after all W timeout callbacks. These never expand the 16/56 suite.
 run_timeout_batches() {
   local primitive="${1:-sem}" mode=0 w prefix elf glog status notes pi_pre
+  local expected_donations expected_withdrawals
   if [[ "$primitive" == mutex ]]; then
     mode=1
     pi_pre=0
@@ -857,6 +858,12 @@ run_timeout_batches() {
   fi
   for w in 1 8 16 32; do
     prefix="timeout_batch_${primitive}_$w"
+    expected_donations=0
+    expected_withdrawals=0
+    if (( mode == 1 )); then
+      expected_donations=$((w * (TIMING_SAMPLES + 1)))
+      expected_withdrawals=$((w * TIMING_SAMPLES))
+    fi
     elf="$ROOT_DIR/examples/hardrt_h755_timeout_batch/build-cortex_m/hardrt_h755_timeout_batch.elf"
     glog="$RAW/${prefix}_gdb.log"
     status=PASS
@@ -875,6 +882,8 @@ run_timeout_batches() {
          ! grep -Fq "timeout_batch_irqs=$TIMING_SAMPLES wakes=$((w * TIMING_SAMPLES)) rearmed=$w tick=$TIMING_SAMPLES owner_id=" "$glog" || \
          ! grep -Fqx "timeout_batch_basepri_pre=0 restored=0" "$glog" || \
          ! grep -Fqx "timeout_batch_owner_prio_pre=$pi_pre post=2" "$glog" || \
+         ! grep -Fq "timeout_batch_pi_donate=count=$expected_donations min=" "$glog" || \
+         ! grep -Fq "timeout_batch_pi_withdraw=count=$expected_withdrawals min=" "$glog" || \
          ! grep -Eq '^timeout_batch_masked=min=[0-9]+ avg=[0-9]+ max=[0-9]+ cycles profiled=' "$glog" || \
          ! grep -Eq '^timeout_batch_bracket=min=[0-9]+ avg=[0-9]+ max=[0-9]+ cycles profiled=' "$glog"; then
       status=FAIL
