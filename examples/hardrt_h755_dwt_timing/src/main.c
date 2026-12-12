@@ -371,16 +371,18 @@ void TIM2_IRQHandler(void) {
     HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
     g_timing_start_cycles = cycles_now();
     g_latency_armed = 1u;
+    int should_switch = 0;
+    if (hrt_sem_give_from_isr(&g_event_sem, &should_switch) != 0 ||
+        should_switch == 0) g_example_error = 110u;
 #if HRT_TIMING_CASE_ID == HRT_TIMING_CASE_IRQ_HP_NESTED
+    /* The higher-priority IRQ nests AFTER the waiter is READY and PendSV
+       has been requested, delaying actual task dispatch. */
     const uint32_t before = g_hp_irq_count;
     NVIC_SetPendingIRQ(TIM3_IRQn);
     __DSB();
     __ISB();
     if (g_hp_irq_count != before + 1u) g_example_error = 109u;
 #endif
-    int should_switch = 0;
-    if (hrt_sem_give_from_isr(&g_event_sem, &should_switch) != 0 ||
-        should_switch == 0) g_example_error = 110u;
 #elif HRT_TIMING_CASE_ID == HRT_TIMING_CASE_EVENT_TO_TASK
     g_timing_start_cycles = cycles_now();
     g_latency_armed = 1u;
