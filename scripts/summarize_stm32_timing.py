@@ -475,6 +475,8 @@ def self_test() -> None:
                 f"event_timed_irqs=8 wakes={w * 8} rearmed_waiters={w} "
                 "event_bits=0 profiled=8\n"
                 f"event_timed_masked=min=100 avg=120 max=140 cycles\n"
+                f"event_timed_bracket=min=108 avg=128 max=148 cycles profiled=8\n"
+                f"event_timed_basepri_pre=0 restored=0\n"
                 "event_timed_adverse_order=1\n"
                 "RESULT: PASS\n", encoding="utf-8")
         cli_output = run / "event_timed_deep_cli.csv"
