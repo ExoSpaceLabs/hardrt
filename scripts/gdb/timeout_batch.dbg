@@ -45,6 +45,14 @@ commands
   set $restored = *(unsigned int*)($p + 76)
   set $pi_before = *(unsigned int*)($p + 80)
   set $pi_after = *(unsigned int*)($p + 84)
+  set $donate_count = *(unsigned int*)($p + 88)
+  set $donate_min = *(unsigned int*)($p + 92)
+  set $donate_avg = *(unsigned int*)($p + 96)
+  set $donate_max = *(unsigned int*)($p + 100)
+  set $withdraw_count = *(unsigned int*)($p + 104)
+  set $withdraw_min = *(unsigned int*)($p + 108)
+  set $withdraw_avg = *(unsigned int*)($p + 112)
+  set $withdraw_max = *(unsigned int*)($p + 116)
 
   printf "\n[TIMED TIMEOUT BATCH]\n"
   printf "SystemCoreClock=%u Hz\n", $hz
@@ -54,9 +62,11 @@ commands
   printf "timeout_batch_bracket=min=%u avg=%u max=%u cycles profiled=%u\n", $bmin, $bavg, $bmax, $bcount
   printf "timeout_batch_basepri_pre=%u restored=%u\n", $before, $restored
   printf "timeout_batch_owner_prio_pre=%u post=%u\n", $pi_before, $pi_after
+  printf "timeout_batch_pi_donate=count=%u min=%u avg=%u max=%u cycles\n", $donate_count, $donate_min, $donate_avg, $donate_max
+  printf "timeout_batch_pi_withdraw=count=%u min=%u avg=%u max=%u cycles\n", $withdraw_count, $withdraw_min, $withdraw_avg, $withdraw_max
   printf "NOTE: software NVIC tick, no real TIM peripheral. Instrumented DWT critical interior and inclusive BASEPRI bracket, NOT WCET.\n"
 
-  if $error == 0 && $hz > 0 && ($waiters == 1 || $waiters == 8 || $waiters == 16 || $waiters == 32) && ($mutex == 0 || $mutex == 1) && $samples > 0 && $irqs == $samples && $wakes == $waiters * $samples && $rearmed == $waiters && $tick == $samples && $owner_id <= $waiters && $count == $samples && $bcount == $samples && $min > 0 && $min <= $avg && $avg <= $max && $bmin >= $min && $bavg >= $avg && $bmax >= $max && $bmin <= $bavg && $bavg <= $bmax && $before == 0 && $restored == 0 && (($mutex == 0 && $pi_before == 2) || ($mutex == 1 && $pi_before == 0)) && $pi_after == 2
+  if $error == 0 && $hz > 0 && ($waiters == 1 || $waiters == 8 || $waiters == 16 || $waiters == 32) && ($mutex == 0 || $mutex == 1) && $samples > 0 && $irqs == $samples && $wakes == $waiters * $samples && $rearmed == $waiters && $tick == $samples && $owner_id <= $waiters && $count == $samples && $bcount == $samples && $min > 0 && $min <= $avg && $avg <= $max && $bmin >= $min && $bavg >= $avg && $bmax >= $max && $bmin <= $bavg && $bavg <= $bmax && $before == 0 && $restored == 0 && (($mutex == 0 && $pi_before == 2) || ($mutex == 1 && $pi_before == 0)) && $pi_after == 2 && (($mutex == 0 && $donate_count == 0 && $withdraw_count == 0) || ($mutex == 1 && $donate_count == $waiters * ($samples + 1) && $withdraw_count == $waiters * $samples && $donate_min > 0 && $donate_min <= $donate_avg && $donate_avg <= $donate_max && $withdraw_min > 0 && $withdraw_min <= $withdraw_avg && $withdraw_avg <= $withdraw_max))
     printf "RESULT: PASS\n"
   else
     printf "RESULT: FAIL (error=%u)\n", $error
