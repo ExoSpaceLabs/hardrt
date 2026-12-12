@@ -6,6 +6,7 @@ bash -n "$ROOT_DIR/scripts/stm32_manual_test_full.sh"
 bash -n "$ROOT_DIR/scripts/stm32_sync_benchmark.sh" "$ROOT_DIR/scripts/test_stm32_sync_parser.sh"
 bash "$ROOT_DIR/scripts/test_stm32_sync_parser.sh"
 python3 "$ROOT_DIR/scripts/summarize_stm32_timing.py" --self-test
+bash "$ROOT_DIR/scripts/test_stm32_qualification_results.sh"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
 GENERATOR="${GENERATOR:-Ninja}"
 JOBS="${JOBS:-$(nproc)}"
