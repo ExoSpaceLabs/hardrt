@@ -750,7 +750,7 @@ run_basepri_masking() {
   local error="" label line status notes
   echo; echo "========== Controlled BASEPRI IRQ response (3 cases) =========="
   if ! run_logged "$RAW/${prefix}_build_flash.log" \
-      "$ROOT_DIR/scripts/build-lib-stm32h7xx-basepri-timing.sh" --samples "$TIMING_SAMPLES"; then
+      bash "$ROOT_DIR/scripts/build-lib-stm32h7xx-basepri-timing.sh" --samples "$TIMING_SAMPLES"; then
     error="BASEPRI diagnostic firmware build/flash failed."
   elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/basepri_masking_timing.dbg" "$prefix"; then
     error="GDB BASEPRI timing case timed out or failed."
