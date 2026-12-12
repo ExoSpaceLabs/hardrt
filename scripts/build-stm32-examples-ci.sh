@@ -39,6 +39,7 @@ bash -n \
   "$ROOT_DIR/scripts/build-lib-stm32h7xx-periodic-validation.sh" \
   "$ROOT_DIR/scripts/build-lib-stm32h7xx-basepri-validation.sh" \
   "$ROOT_DIR/scripts/build-lib-stm32h7xx-sync-benchmark.sh" \
+  "$ROOT_DIR/scripts/build-lib-stm32h7xx-basepri-timing.sh" \
   "$ROOT_DIR/scripts/stm32_sync_benchmark.sh"
 
 configure_library() {
@@ -108,6 +109,8 @@ build_app hardrt_h755_periodic_validation "$ROOT_DIR/examples/hardrt_h755_period
 build_app hardrt_h755_ipc_timeout_validation "$ROOT_DIR/examples/hardrt_h755_ipc_timeout_validation" "$BASE_INSTALL"
 build_app hardrt_h755_mutex_pi_validation "$ROOT_DIR/examples/hardrt_h755_mutex_pi_validation" "$BASE_INSTALL"
 build_app hardrt_h755_basepri_validation "$ROOT_DIR/examples/hardrt_h755_basepri_validation" "$BASE_INSTALL"
+build_app hardrt_h755_basepri_timing "$ROOT_DIR/examples/hardrt_h755_basepri_timing" "$BASE_INSTALL" \
+  -DHARDRT_MASKING_SAMPLES=8
 
 # The timing-image library is private and deliberately differs from production.
 SYNC_BUILD="$ROOT_DIR/build-cortex_m-sync-profile-ci"
