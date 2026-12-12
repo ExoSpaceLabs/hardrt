@@ -225,7 +225,7 @@ def model(n: int, m: int, queue_bytes: int | None,
 
 def self_test() -> None:
     synthetic = (
-        "int first(void) { hrt_port_crit_enter(); }\n"
+        "int first(void) {\n  hrt_port_crit_enter();\n}\n"
         "void second(void) {\n  hrt_port_crit_enter();\n}\n"
     )
     assert [name for name, _ in source_sites(synthetic)] == ["first", "second"]
@@ -254,7 +254,7 @@ def main() -> int:
     parser.add_argument("--task-capacity", type=int, default=8)
     parser.add_argument("--max-mutexes-held", type=int, default=8)
     parser.add_argument("--queue-item-bytes", type=int)
-    parser.add_argument("--expiries", type=int, default=8)
+    parser.add_argument("--expiries", type=int)
     args = parser.parse_args()
     try:
         if args.self_test:
@@ -263,7 +263,8 @@ def main() -> int:
         record = audit()
         record["structural_model"] = model(
             args.task_capacity, args.max_mutexes_held,
-            args.queue_item_bytes, args.expiries)
+            args.queue_item_bytes,
+            args.expiries if args.expiries is not None else args.task_capacity)
         if args.json:
             print(json.dumps(record, indent=2, sort_keys=True))
         else:
