@@ -91,7 +91,9 @@ configuration-specific timing evidence and analytically bounded kernel
 algorithms. The **0.7.0 release candidate** delivers O(1) arbitrary
 timer cancellation, a larger 16-functional/56-benchmark H755 release
 matrix, opt-in BASEPRI bracket/IRQ-interference and timed IPC/PI profiling.
-Final hardware release qualification is still mandatory.
+The complete unfiltered 16-functional/56-benchmark H755 hardware
+qualification **passed on 20 December 2026**, qualified source
+`d8010f96c5d325dc2f8660de71fae3dfbfed9d8d`.
 
 The first-release scope is **not** to claim a numeric universal WCET or
 task response-time upper bound. An observed mean inclusive BASEPRI bracket
