@@ -11,7 +11,7 @@
 
 The Cortex-M target is being developed toward an **explicitly qualified hard real-time RTOS contract**. The goal is deterministic, statically bounded kernel behavior with bounded synchronization/blocking and reproducible configuration-specific timing evidence suitable for schedulability analysis, not merely preemption or low average latency. See [HARD_REAL_TIME.md](docs/HARD_REAL_TIME.md) and [ROADMAP.md](docs/ROADMAP.md).
 
-**Current source version:** `0.7.0` **release candidate** (full H755 16/56 qualification and `main` publication pending). The published 0.6.0 release remains available.
+**Current source version:** `0.7.0` (**hardware-qualified on NUCLEO-H755ZI-Q**, source SHA `d8010f96c5d325dc2f8660de71fae3dfbfed9d8d`; consult GitHub Releases for publication status). The historical 0.6.0 release remains available.
 
 ## Feature set
 
@@ -201,12 +201,13 @@ The release-grade physical entry point for NUCLEO-H755ZI-Q / CM7 is:
 
 The **0.6.0 historical hardware qualification** required **16 functional contracts + 52 benchmark metrics across 39 build/flash images**, including 14 DWT synchronization critical-section/copy metrics. The complete unfiltered NUCLEO-H755ZI-Q CM7 run on qualified source `bf903a50b984572a04e1c201b79ecac4f0d58b6e` passed 16/16 functional and 52/52 benchmark metrics with board probe PASS and zero failures. The qualified `develop` source was promoted to `main` by release PR #110; a merge commit has a different SHA without necessarily changing qualified build inputs. Historical v0.5 runs used 13 functional contracts + 38 benchmarks and must not be reused as evidence for 0.6 or as universal WCET claims.
 
-For the **0.7.0 release candidate**, the frozen clean `develop` commit
-requires an unfiltered **16/16 functional + 56/56 benchmark metric**
-NUCLEO-H755ZI-Q/CM7 physical PASS (43 benchmark build/flash images),
-plus complete CI and source-equivalence checks **before** promotion to
-`main`. Filtered `--only rt-gaps` work is diagnostic evidence, not
-that release gate. See the [0.7 release notes](RELEASE_NOTES.md) for
+The **0.7.0 release candidate passed** its complete unfiltered
+NUCLEO-H755ZI-Q/CM7 **16/16 functional + 56/56 benchmark** physical
+qualification on the clean frozen `develop` source
+`d8010f96c5d325dc2f8660de71fae3dfbfed9d8d` (43 benchmark
+build/flash images). Release promotion still requires qualified-input
+equivalence and green current-`main` CI. Filtered `--only rt-gaps`
+work remains diagnostic evidence, not a substitute for this gate. See the [0.7 release notes](RELEASE_NOTES.md) for
 configuration-specific PI timing and deployment limits.
 
 See [QUALIFICATION.md](docs/QUALIFICATION.md), [STM32_MANUAL_TESTS.md](docs/STM32_MANUAL_TESTS.md), and [STATISTICS.md](docs/STATISTICS.md).
