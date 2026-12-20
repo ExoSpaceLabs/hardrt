@@ -131,12 +131,15 @@ diagnostics; independent `--only interference`, `--only masking`,
 `--only rt-gaps` remain **development-only** and do not inflate the 16/56
 release contract.
 
-The full hardware campaign occurs **after** root `VERSION=0.7.0`, notes,
-source, scripts and CI are frozen on `develop`, and **before** promotion to
-`main`. Do not reuse the development 16/16 `rt-gaps` diagnostic verdict
-in place of the release 16-functional/56-metric pass. Actual hardware
-qualification results are not pre-populated: record exact SHA and final
-verdict in the release notes and promotion review only after verification.
+The **v0.7.0 full hardware campaign completed on 20 December 2026**
+from clean versioned `develop` source
+`d8010f96c5d325dc2f8660de71fae3dfbfed9d8d` with board probe
+PASS, 16/16 functional PASS, 56/56 benchmark metrics PASS, Overall PASS.
+The independently verified source ZIP hash and complete environment
+are recorded in `RELEASE_NOTES.md`. This qualified source precedes
+promotion to `main`; the conservative qualified-input diff guard and
+same-current-main CI remain mandatory. The earlier development 16/16
+`rt-gaps` diagnostic verdict is not a substitute for the full release.
 
 The release may establish bounded kernel operations and observed
 configuration-dependent timing while leaving full numerical WCET,
