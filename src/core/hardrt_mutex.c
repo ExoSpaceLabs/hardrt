@@ -99,6 +99,51 @@ static void propagate_locked(int owner) {
     hrt_error(ERR_INVALID_STATE);
 }
 
+/* Diagnostic-only *propagation* cost, not entire mutex API/critical section.
+ * The same profiled image separately captures the Cortex-M port BASEPRI
+ * interior and inclusive raise-to-restore bracket. Unprofiled builds emit
+ * no counters, DWT reads or timing branches from these helpers. */
+#if defined(HARDRT_CORTEXM_CRIT_PROFILE) && HARDRT_CORTEXM_CRIT_PROFILE
+#define HRT_PI_DWT_CYCCNT (*(volatile uint32_t *)0xE0001004UL)
+volatile uint32_t hrt__bench_pi_donate_count;
+volatile uint64_t hrt__bench_pi_donate_sum;
+volatile uint32_t hrt__bench_pi_donate_min;
+volatile uint32_t hrt__bench_pi_donate_max;
+volatile uint32_t hrt__bench_pi_withdraw_count;
+volatile uint64_t hrt__bench_pi_withdraw_sum;
+volatile uint32_t hrt__bench_pi_withdraw_min;
+volatile uint32_t hrt__bench_pi_withdraw_max;
+#endif
+
+static void propagate_profiled_locked(int owner, int is_donation) {
+#if defined(HARDRT_CORTEXM_CRIT_PROFILE) && HARDRT_CORTEXM_CRIT_PROFILE
+    const uint32_t start = HRT_PI_DWT_CYCCNT;
+#else
+    (void)is_donation;
+#endif
+    propagate_locked(owner);
+#if defined(HARDRT_CORTEXM_CRIT_PROFILE) && HARDRT_CORTEXM_CRIT_PROFILE
+    const uint32_t elapsed = HRT_PI_DWT_CYCCNT - start;
+    if (is_donation != 0) {
+        if (hrt__bench_pi_donate_count == 0u ||
+            elapsed < hrt__bench_pi_donate_min)
+            hrt__bench_pi_donate_min = elapsed;
+        if (elapsed > hrt__bench_pi_donate_max)
+            hrt__bench_pi_donate_max = elapsed;
+        hrt__bench_pi_donate_sum += elapsed;
+        hrt__bench_pi_donate_count++;
+    } else {
+        if (hrt__bench_pi_withdraw_count == 0u ||
+            elapsed < hrt__bench_pi_withdraw_min)
+            hrt__bench_pi_withdraw_min = elapsed;
+        if (elapsed > hrt__bench_pi_withdraw_max)
+            hrt__bench_pi_withdraw_max = elapsed;
+        hrt__bench_pi_withdraw_sum += elapsed;
+        hrt__bench_pi_withdraw_count++;
+    }
+#endif
+}
+
 static int would_cycle_locked(int waiter, const hrt_mutex_t *target) {
     const hrt_mutex_t *cursor = target;
     for (int depth = 0; depth < HARDRT_APP_MAX_TASKS; ++depth) {
@@ -131,7 +176,7 @@ static int timeout_cancel(void *context, int task_id) {
         return -1;
     }
     hrt__tcb(task_id)->waiting_mutex = NULL;
-    propagate_locked(m->owner);
+    propagate_profiled_locked(m->owner, 0);
     return 0;
 }
 
@@ -192,7 +237,7 @@ int hrt_mutex_lock(hrt_mutex_t *m) {
 
     t->waiting_mutex = m;
     t->state = HRT_BLOCKED;
-    propagate_locked(m->owner);
+    propagate_profiled_locked(m->owner, 1);
     hrt__pend_context_switch();
     hrt_port_crit_exit();
     hrt_port_yield_to_scheduler();
@@ -249,7 +294,7 @@ hrt_wait_result_t hrt_mutex_lock_until(hrt_mutex_t *m, hrt_tick_t deadline) {
 
     t->waiting_mutex = m;
     t->state = HRT_BLOCKED;
-    propagate_locked(m->owner);
+    propagate_profiled_locked(m->owner, 1);
     hrt__pend_context_switch();
     hrt_port_crit_exit();
     hrt_port_yield_to_scheduler();

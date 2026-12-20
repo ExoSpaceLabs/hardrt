@@ -23,6 +23,31 @@ hardware functional and uncontended DWT diagnostic evidence, not a claim of
 global numerical worst-case blocking. Nothing in that scope change relaxes
 the final 16/52 frozen-SHA physical qualification gate.
 
+## 0.7.0 release boundary
+
+HardRT 0.7.0 is a **pre-1.0 progressive timing release**: it adds
+configuration-dependent measurements of masked regions, event mass-wake,
+real timeout expiry and PI propagation and a constant-time timeout
+cancellation algorithm. Neither the sampled DWT maxima nor the
+pre-BASEPRI-raise/post-restoration brackets are universal WCET or exact
+interrupt-masking bounds. Application-specific hold/dispatch time and
+interference assumptions are still required for schedulability.
+
+The 32-waiter simultaneous timed-mutex-expiry development diagnostic at
+64 MHz observed a 78,599-cycle **average inclusive bracket** (1,228.11 µs)
+in that workload. It is not a universally imposed one-millisecond
+deadline or a product failure. Integrators must choose realistic
+clock/task/mutex budgets. PI scalability work is deliberately deferred
+to [#123](https://github.com/ExoSpaceLabs/hardrt/issues/123)
+under 0.8.x and **does not block 0.7.0**.
+
+The non-negotiable v0.7.0 release gate is still physical:
+a **clean, frozen, VERSION=0.7.0 `develop` SHA**, all CI green,
+NUCLEO-H755ZI-Q/CM7 probe PASS, **16/16 functional contracts PASS**,
+**56/56 benchmark metrics PASS across 43 benchmark images**, Overall PASS,
+and accurate SHA/environment provenance. Filtered diagnostic modes
+including `--only rt-gaps` cannot replace this gate.
+
 ## 1. Prepare and qualify the release candidate
 
 Merge all target/build-affecting changes into `develop`, require hosted/cross-build/documentation CI to pass, and freeze the candidate SHA.
@@ -39,7 +64,7 @@ Release evidence requires:
 
 - board/OpenOCD probe PASS;
 - **16/16** functional contracts PASS;
-- **52/52** benchmark metrics PASS (38 legacy images plus one 14-metric synchronization image);
+- **56/56** benchmark metrics PASS on v0.7.0 (43 benchmark build/flash images, including the 14-metric synchronization image);
 - Overall PASS;
 - clean tracked HardRT source recorded in `qualification.md`.
 
@@ -54,8 +79,13 @@ Do not commit that directory.
 ## 2. Merge to main: automatic tag and publication
 
 Before promotion, confirm the full qualification report and record the exact
-source SHA with the release review. Update `VERSION` and the corresponding
-`RELEASE_NOTES.md` section. Merge the qualified source into `main`.
+source SHA with the release review. `VERSION` and the corresponding
+`RELEASE_NOTES.md` section should already be prepared on frozen
+`develop`. After physical PASS, only the actual hardware evidence summary
+may be added to release notes; it is documentation-only, must pass the
+conservative qualified-input equivalence checker and refreshed CI, and
+must not change target/source/build/test inputs. Merge qualified source into
+`main` only after that explicit comparison and review.
 
 No post-merge operator step is required. The automatic workflow:
 

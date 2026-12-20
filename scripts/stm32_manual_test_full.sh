@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/stm32_qualification_results.sh
+source "$ROOT_DIR/scripts/stm32_qualification_results.sh"
 STM32CUBE_H7_ROOT=""
 OUTPUT_BASE="$ROOT_DIR/validation/stm32"
 TIMING_SAMPLES=10000
@@ -16,8 +18,9 @@ ONLY_MODE=""
 CLEANED_BUILD_DIRS=()
 
 FUNCTIONAL_TOTAL=16
-BENCHMARK_TOTAL=52
+BENCHMARK_TOTAL=56
 
+KINDS=()
 NAMES=()
 STATUSES=()
 CRITERIA=()
@@ -31,9 +34,16 @@ Usage:
   scripts/stm32_manual_test_full.sh --stm32h7-root /path/to/STM32CubeH7 [options]
 
 Modes:
-  no --only            Run ALL available tests: every functional hardware validation AND every hardware benchmark.
+  no --only            Run the mandatory release baseline: all 16 functional and 56 benchmark metrics.
   --only functional    Run only functional hardware validation.
-  --only benchmark     Run all hardware benchmark cases (38 historical images plus one 14-metric synchronization image).
+  --only benchmark     Run the 56 physically qualified baseline benchmark metrics.
+  --only interference  Run the two nested-IRQ A/B cases (development only).
+  --only masking       Run three BASEPRI/priority-IRQ response cases (development only).
+  --only event-timed       Run timed event mass-wake masked-work at W=1,8,16,32.
+  --only event-timed-deep  Run reverse-deadline timeout-unlink stress at W=1,8,16,32.
+  --only timeout-batch-sem    Run K=1,8,16,32 same-tick semaphore expiries.
+  --only timeout-batch-mutex  Run K=1,8,16,32 timed mutex PI withdrawal expiries.
+  --only rt-gaps              Run all four development-only timing campaigns (16 cases).
 
 The board probe is a prerequisite and is always run.
 
@@ -52,7 +62,8 @@ Options:
   --openocd-scripts DIR   OpenOCD scripts directory.
   --clean-builds          Remove known generated build/install directories before qualification.
   --no-clean-builds       Never offer pre-run generated-build cleanup.
-  --only MODE             MODE is functional or benchmark. Omit to run all available tests.
+  --only MODE             MODE is functional, benchmark, interference, masking, event-timed, event-timed-deep, timeout-batch-sem, timeout-batch-mutex or rt-gaps.
+                          Omit for the mandatory full release suite.
   -h, --help              Show help.
 USAGE
 }
@@ -77,11 +88,20 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" ]]; then
-  echo "Unsupported --only mode: $ONLY_MODE (expected functional or benchmark)" >&2
+if [[ -n "$ONLY_MODE" && "$ONLY_MODE" != "functional" && "$ONLY_MODE" != "benchmark" && "$ONLY_MODE" != "interference" && "$ONLY_MODE" != "masking" && "$ONLY_MODE" != "event-timed" && "$ONLY_MODE" != "event-timed-deep" && "$ONLY_MODE" != "timeout-batch-sem" && "$ONLY_MODE" != "timeout-batch-mutex" && "$ONLY_MODE" != "rt-gaps" ]]; then
+  echo "Unsupported --only mode: $ONLY_MODE (expected functional, benchmark, interference, masking, event-timed, event-timed-deep, timeout-batch-sem, timeout-batch-mutex or rt-gaps)" >&2
   exit 2
 fi
 
+# In development-only interference mode, two measurements are expected;
+# the historical 16/56 release suite remains unchanged until silicon review.
+[[ "$ONLY_MODE" == interference ]] && BENCHMARK_TOTAL=2
+[[ "$ONLY_MODE" == masking ]] && BENCHMARK_TOTAL=3
+[[ "$ONLY_MODE" == event-timed ]] && BENCHMARK_TOTAL=4
+[[ "$ONLY_MODE" == event-timed-deep ]] && BENCHMARK_TOTAL=4
+[[ "$ONLY_MODE" == timeout-batch-sem ]] && BENCHMARK_TOTAL=4
+[[ "$ONLY_MODE" == timeout-batch-mutex ]] && BENCHMARK_TOTAL=4
+[[ "$ONLY_MODE" == rt-gaps ]] && BENCHMARK_TOTAL=16
 [[ -n "$STM32CUBE_H7_ROOT" ]] || { usage >&2; exit 2; }
 STM32CUBE_H7_ROOT="$(cd "$STM32CUBE_H7_ROOT" 2>/dev/null && pwd)" || { echo "Invalid STM32CubeH7 root" >&2; exit 2; }
 export STM32CUBE_H7_ROOT
@@ -91,7 +111,7 @@ for n in "$TIMING_SAMPLES" "$OBSERVE_SECONDS" "$DEBUG_TIMEOUT"; do
 done
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Missing command: $1" >&2; exit 2; }; }
-for c in git cmake make openocd arm-none-eabi-gcc timeout tee grep sed awk; do need "$c"; done
+for c in git cmake make openocd arm-none-eabi-gcc timeout tee grep sed awk python3; do need "$c"; done
 if command -v gdb-multiarch >/dev/null 2>&1; then GDB_BIN=gdb-multiarch
 elif command -v arm-none-eabi-gdb >/dev/null 2>&1; then GDB_BIN=arm-none-eabi-gdb
 else echo "Install gdb-multiarch or arm-none-eabi-gdb" >&2; exit 2
@@ -255,7 +275,9 @@ fi
 if [[ -n "$TRACKED_STATUS" ]]; then printf '## Tracked source changes\n\n```text\n%s\n```\n\n' "$TRACKED_STATUS" >> "$REPORT"; fi
 if [[ -n "$UNTRACKED_STATUS" ]]; then printf '## Untracked workspace files\n\n```text\n%s\n```\n\n' "$UNTRACKED_STATUS" >> "$REPORT"; fi
 
-record() { NAMES+=("$1"); STATUSES+=("$2"); CRITERIA+=("$3"); EVIDENCE+=("$4"); NOTES+=("$5"); }
+record() {
+  hrt_qual_record "${6:-functional}" "$1" "$2" "$3" "$4" "$5"
+}
 
 run_logged() {
   local log="$1"; shift
@@ -393,17 +415,29 @@ timing_case() {
   elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/timing.dbg" "$prefix"; then
     status=FAIL; notes="Timing GDB run failed or timed out."
   else
-    local count target min avg max
+    local count target min avg max error
     count="$(sed -n 's/^count=\([0-9][0-9]*\)$/\1/p' "$glog" | tail -n1)"
     target="$(sed -n 's/^event_hz=[0-9][0-9]* target_samples=\([0-9][0-9]*\)$/\1/p' "$glog" | tail -n1)"
+    error="$(awk -F= '/^error=[0-9]+$/ { print $2 }' "$glog" | tail -n1)"
     read -r min avg max < <(sed -n 's/^min=\([0-9][0-9]*\) cycles, avg=\([0-9][0-9]*\) cycles (sum\/count=[0-9][0-9]*), max=\([0-9][0-9]*\) cycles$/\1 \2 \3/p' "$glog" | tail -n1) || true
-    if grep -qE 'hrt_error hit|timing example failure' "$glog" || [[ -z "$count" || -z "$target" || -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" ]] || (( count != TIMING_SAMPLES || target != TIMING_SAMPLES || min > avg || avg > max )); then
+    if ! grep -Fqx "RESULT: PASS" "$glog" || ! grep -Fqx "case=$case" "$glog" || grep -qE 'hrt_error hit|timing example failure' "$glog" || [[ -z "$count" || -z "$target" || -z "$error" || -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" ]] || (( count != TIMING_SAMPLES || target != TIMING_SAMPLES || error != 0 || min > avg || avg > max )); then
       status=FAIL; notes="Automated timing acceptance failed."
+    elif [[ "$case" == irq_baseline || "$case" == irq_hp_nested ]]; then
+      local hp_count hp_work hp_min hp_avg hp_max
+      read -r hp_count hp_work < <(sed -n 's/^irq_hp_count=\([0-9][0-9]*\) hp_work_iterations=\([0-9][0-9]*\)$/\1 \2/p' "$glog" | tail -n1) || true
+      read -r hp_min hp_avg hp_max < <(sed -n 's/^irq_hp_handler=\([0-9][0-9]*\) \/ \([0-9][0-9]*\) \/ \([0-9][0-9]*\) cycles (min\/avg\/max)$/\1 \2 \3/p' "$glog" | tail -n1) || true
+      if [[ -z "${hp_count:-}" || -z "${hp_work:-}" || -z "${hp_min:-}" || -z "${hp_avg:-}" || -z "${hp_max:-}" ]] || \
+         { [[ "$case" == irq_baseline ]] && (( hp_count != 0 || hp_work != 0 || hp_max != 0 )); } || \
+         { [[ "$case" == irq_hp_nested ]] && (( hp_count != TIMING_SAMPLES || hp_work != 128 || hp_min == 0 || hp_min > hp_avg || hp_avg > hp_max )); }; then
+        status=FAIL; notes="Injected IRQ count/workload or nested-handler DWT range invalid."
+      else
+        notes="count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles; IRQ count=$hp_count, workload=$hp_work, IRQ handler min/avg/max=$hp_min/$hp_avg/$hp_max cycles."
+      fi
     else
       notes="count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles."
     fi
   fi
-  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes"
+  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes" benchmark
 }
 
 signal_timing_case() {
@@ -442,7 +476,7 @@ signal_timing_case() {
       notes="waiters=$signal_waiters, expected_wakes/sample=$expected, observed_wakes=$observed, count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles."
     fi
   fi
-  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes"
+  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes" benchmark
 }
 
 tick_benchmark_case() {
@@ -471,13 +505,13 @@ tick_benchmark_case() {
       notes="scenario=$scenario, app_tasks=$capacity, workers=$workers, wakes=$wakes, count=$count, min=$min cycles, avg=$avg cycles, max=$max cycles."
     fi
   fi
-  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes"
+  record "$title" "$status" "$criterion" "raw/${prefix}_*.log" "$notes" benchmark
 }
 
 
 # The baseline synchronization image contains 14 independently verified metrics
 # but only one build/flash. Record each metric separately so partial output or
-# malformed GDB records can never pass the release 52-case qualification gate.
+# malformed GDB records can never pass the active 56-metric qualification gate.
 sync_benchmark_case() {
   local prefix=timing_sync_benchmark
   local elf="$ROOT_DIR/examples/hardrt_h755_sync_benchmark/build-cortex_m/hardrt_h755_sync_benchmark.elf"
@@ -503,7 +537,7 @@ sync_benchmark_case() {
   if [[ -n "$failure" ]]; then
     for id in "${!labels[@]}"; do
       record "DWT sync_${labels[$id]} timing" FAIL "$criterion" \
-        "raw/sync_benchmark_*.log" "$failure"
+        "raw/sync_benchmark_*.log" "$failure" benchmark
     done
     return 0
   fi
@@ -511,7 +545,7 @@ sync_benchmark_case() {
     if [[ "$id" == id ]]; then continue; fi
     record "DWT sync_${labels[$id]} timing" PASS "$criterion" \
       "raw/sync_benchmark_metrics.csv" \
-      "bytes=$bytes count=$count min=$api_min cycles, avg=$api_avg cycles, max=$api_max cycles; masked=$mask_min / $mask_avg / $mask_max cycles."
+      "bytes=$bytes count=$count min=$api_min cycles, avg=$api_avg cycles, max=$api_max cycles; masked=$mask_min / $mask_avg / $mask_max cycles." benchmark
   done < "$csv"
 }
 
@@ -682,6 +716,10 @@ run_benchmarks() {
   timing_case sem_isr_ready "DWT sem_isr_ready timing"
   timing_case ready_to_task "DWT ready_to_task timing"
   timing_case scheduler_decision "DWT scheduler_decision timing"
+  timing_case yield_switch "DWT same-priority yield-to-peer latency"
+  timing_case ready_selection "DWT isolated READY-selection latency"
+  timing_case sem_task_handoff "DWT semaphore task-to-task handoff"
+  timing_case mutex_pi_handoff "DWT contended mutex PI handoff"
 
   signal_timing_case event_isr_to_task 1
   signal_timing_case notify_isr_to_task 1
@@ -706,6 +744,161 @@ run_benchmarks() {
   sync_benchmark_case
 }
 
+# Development diagnostic until hardware A/B validity and interference
+# semantics are reviewed. Keep this OUT of the 16/56 release gate for now.
+run_irq_interference() {
+  timing_case irq_baseline "DWT controlled IRQ baseline timing"
+  timing_case irq_hp_nested "DWT nested high-priority IRQ timing"
+}
+
+# Development-only BASEPRI response and priority-ceiling pilot. Three case
+# metrics in a single firmware flash; not part of the full 16/56 release suite.
+run_basepri_masking() {
+  local prefix=basepri_masking
+  local elf="$ROOT_DIR/examples/hardrt_h755_basepri_timing/build-cortex_m/hardrt_h755_basepri_timing.elf"
+  local glog="$RAW/${prefix}_gdb.log"
+  local error="" label line status notes
+  echo; echo "========== Controlled BASEPRI IRQ response (3 cases) =========="
+  if ! run_logged "$RAW/${prefix}_build_flash.log" \
+      bash "$ROOT_DIR/scripts/build-lib-stm32h7xx-basepri-timing.sh" --samples "$TIMING_SAMPLES"; then
+    error="BASEPRI diagnostic firmware build/flash failed."
+  elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/basepri_masking_timing.dbg" "$prefix"; then
+    error="GDB BASEPRI timing case timed out or failed."
+  elif ! python3 "$ROOT_DIR/scripts/summarize_stm32_timing.py" \
+      --run-dir "$RUN_DIR" \
+      --output "$RAW/basepri_masking_metrics.csv" \
+      --source-sha "$SHA" --samples "$TIMING_SAMPLES" --mode masking; then
+    error="Malformed BASEPRI masking CSV / NVIC priority or DWT evidence."
+  fi
+  for label in low_unmasked low_masked high_masked; do
+    status=PASS
+    notes=""
+    if [[ -n "$error" ]]; then
+      status=FAIL
+      notes="$error"
+    else
+      line="$(grep -F "masking_result=$label " "$glog" | tail -n1)"
+      notes="$line"
+      if [[ "$label" == low_masked ]]; then
+        notes="$notes; $(grep '^masking_work=' "$glog" | tail -n1)"
+      fi
+    fi
+    record "DWT BASEPRI ${label} IRQ response" "$status" \
+      "Software NVIC pending to first C-level IRQ marker; recorded count, masking state, work and cycle ranges agree with the requested case." \
+      "raw/basepri_masking_*.log; raw/basepri_masking_metrics.csv" "$notes" benchmark
+  done
+}
+
+# Development-only timed event mass-wake critical-mask interior profile.
+# Four independent binaries; keep the 16/56 release suite unchanged.
+run_timed_event_masks() {
+  local order="${1:-fifo}" order_value=0 prefix_label="timed event"
+  local w prefix elf glog status notes
+  local min avg max bmin bavg bmax bcount
+  if [[ "$order" == adverse ]]; then
+    order_value=1
+    prefix_label="adverse deadline timed event"
+  fi
+  for w in 1 8 16 32; do
+    if [[ "$order" == adverse ]]; then
+      prefix="event_timed_deep_$w"
+    else
+      prefix="event_timed_$w"
+    fi
+    elf="$ROOT_DIR/examples/hardrt_h755_event_timeout_masked/build-cortex_m/hardrt_h755_event_timeout_masked.elf"
+    glog="$RAW/${prefix}_gdb.log"
+    status=PASS
+    notes=""
+    echo; echo "========== ${prefix_label} masked region, $w waiters =========="
+    if ! run_logged "$RAW/${prefix}_build_flash.log" \
+      bash "$ROOT_DIR/scripts/build-lib-stm32h7xx-event-timed-mask.sh" \
+        --waiters "$w" --samples "$TIMING_SAMPLES" --order "$order"; then
+      status=FAIL
+      notes="Build/flash of timed-event image failed."
+    elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/event_timed_mask.dbg" "$prefix"; then
+      status=FAIL
+      notes="Timed-event GDB execution timed out or failed."
+    elif ! grep -Fqx "RESULT: PASS" "$glog" || \
+         ! grep -Fqx "event_timed_waiters=$w samples=$TIMING_SAMPLES error=0" "$glog" || \
+         ! grep -Fqx "event_timed_irqs=$TIMING_SAMPLES wakes=$((w * TIMING_SAMPLES)) rearmed_waiters=$w event_bits=0 profiled=$TIMING_SAMPLES" "$glog" || \
+         ! grep -Fqx "event_timed_adverse_order=$order_value" "$glog" || \
+         ! grep -Fqx "event_timed_basepri_pre=0 restored=0" "$glog"; then
+      status=FAIL
+      notes="Timed-event waiter/IRQ count or firmware status invalid."
+    else
+      read -r min avg max < <(sed -n 's/^event_timed_masked=min=\([0-9][0-9]*\) avg=\([0-9][0-9]*\) max=\([0-9][0-9]*\) cycles$/\1 \2 \3/p' "$glog" | tail -n1) || true
+      read -r bmin bavg bmax bcount < <(sed -n 's/^event_timed_bracket=min=\([0-9][0-9]*\) avg=\([0-9][0-9]*\) max=\([0-9][0-9]*\) cycles profiled=\([0-9][0-9]*\)$/\1 \2 \3 \4/p' "$glog" | tail -n1) || true
+      if [[ -z "${min:-}" || -z "${avg:-}" || -z "${max:-}" || \
+            -z "${bmin:-}" || -z "${bavg:-}" || -z "${bmax:-}" || \
+            -z "${bcount:-}" ]] || \
+          (( min == 0 || min > avg || avg > max ||
+             bmin < min || bavg < avg || bmax < max ||
+             bmin > bavg || bavg > bmax || bcount != TIMING_SAMPLES )); then
+        status=FAIL
+        notes="Missing or inconsistent critical-interior / BASEPRI bracket DWT range."
+      else
+        notes="order=$order waiters=$w samples=$TIMING_SAMPLES interior=$min/$avg/$max bracket=$bmin/$bavg/$bmax cycles; bracket is observed inclusive envelope, NOT WCET."
+      fi
+    fi
+    record "DWT ${prefix_label} mass-wake, $w waiters" "$status" \
+      "Exact W timed waiters wake and rearm; one masked interval and one raise/restore DWT bracket per ISR event set; bracket >= interior with restored BASEPRI=0." \
+      "raw/${prefix}_*.log" "$notes" benchmark
+  done
+}
+
+# Development-only actual timer expiry batches, W=1/8/16/32.
+# Mutex mode also records PI donation prior to the tick and withdrawal
+# after all W timeout callbacks. These never expand the 16/56 suite.
+run_timeout_batches() {
+  local primitive="${1:-sem}" mode=0 w prefix elf glog status notes pi_pre
+  local expected_donations expected_withdrawals
+  if [[ "$primitive" == mutex ]]; then
+    mode=1
+    pi_pre=0
+  else
+    pi_pre=2
+  fi
+  for w in 1 8 16 32; do
+    prefix="timeout_batch_${primitive}_$w"
+    expected_donations=0
+    expected_withdrawals=0
+    if (( mode == 1 )); then
+      expected_donations=$((w * (TIMING_SAMPLES + 1)))
+      expected_withdrawals=$((w * TIMING_SAMPLES))
+    fi
+    elf="$ROOT_DIR/examples/hardrt_h755_timeout_batch/build-cortex_m/hardrt_h755_timeout_batch.elf"
+    glog="$RAW/${prefix}_gdb.log"
+    status=PASS
+    notes=""
+    echo; echo "========== Same-tick $primitive timeout batch, $w waiters =========="
+    if ! run_logged "$RAW/${prefix}_build_flash.log" \
+      bash "$ROOT_DIR/scripts/build-lib-stm32h7xx-timeout-batch.sh" \
+        --primitive "$primitive" --waiters "$w" --samples "$TIMING_SAMPLES"; then
+      status=FAIL
+      notes="Timeout batch firmware build/flash failed."
+    elif ! run_gdb "$elf" "$ROOT_DIR/scripts/gdb/timeout_batch.dbg" "$prefix"; then
+      status=FAIL
+      notes="GDB timeout batch execution timed out or failed."
+    elif ! grep -Fqx "RESULT: PASS" "$glog" || \
+         ! grep -Fqx "timeout_batch_mutex=$mode waiters=$w samples=$TIMING_SAMPLES error=0" "$glog" || \
+         ! grep -Fq "timeout_batch_irqs=$TIMING_SAMPLES wakes=$((w * TIMING_SAMPLES)) rearmed=$w tick=$TIMING_SAMPLES owner_id=" "$glog" || \
+         ! grep -Fqx "timeout_batch_basepri_pre=0 restored=0" "$glog" || \
+         ! grep -Fqx "timeout_batch_owner_prio_pre=$pi_pre post=2" "$glog" || \
+         ! grep -Fq "timeout_batch_pi_donate=count=$expected_donations min=" "$glog" || \
+         ! grep -Fq "timeout_batch_pi_withdraw=count=$expected_withdrawals min=" "$glog" || \
+         ! grep -Eq '^timeout_batch_masked=min=[0-9]+ avg=[0-9]+ max=[0-9]+ cycles profiled=' "$glog" || \
+         ! grep -Eq '^timeout_batch_bracket=min=[0-9]+ avg=[0-9]+ max=[0-9]+ cycles profiled=' "$glog"; then
+      status=FAIL
+      notes="Invalid timeout batch/PI or paired DWT evidence."
+    else
+      notes="mode=$primitive waiters=$w ticks=$TIMING_SAMPLES; all timed waits expired and rearmed; PI pre=$pi_pre post=2; not WCET."
+    fi
+    record "DWT $primitive timed expiry batch, $w waiters" "$status" \
+      "Exact W same-tick timeout expiries, paired critical/bracket DWT windows, correct PI and timeout-wake counts." \
+      "raw/${prefix}_*.log" "$notes" benchmark
+  done
+}
+
 run_all_tests() {
   run_functional_matrix
   run_benchmarks
@@ -714,36 +907,32 @@ run_all_tests() {
 PROBE="$RAW/00_probe.log"
 echo; echo "Checking ST-Link/OpenOCD target connection..."
 if ! run_logged "$PROBE" openocd -s "$OPENOCD_SCRIPTS" -f "$ROOT_DIR/scripts/openocd_h755.cfg" -c "init; targets; shutdown"; then
-  record "Board probe" FAIL "OpenOCD connects to STM32H755 before qualification." "raw/00_probe.log" "Probe failed; remaining tests skipped."
+  record "Board probe" FAIL "OpenOCD connects to STM32H755 before qualification." "raw/00_probe.log" "Probe failed; remaining tests skipped." probe
 else
-  record "Board probe" PASS "OpenOCD connects to STM32H755 before qualification." "raw/00_probe.log" ""
+  record "Board probe" PASS "OpenOCD connects to STM32H755 before qualification." "raw/00_probe.log" "" probe
   case "$ONLY_MODE" in
     functional) run_functional_matrix ;;
     benchmark) run_benchmarks ;;
+    interference) run_irq_interference ;;
+    masking) run_basepri_masking ;;
+    event-timed) run_timed_event_masks fifo ;;
+    event-timed-deep) run_timed_event_masks adverse ;;
+    timeout-batch-sem) run_timeout_batches sem ;;
+    timeout-batch-mutex) run_timeout_batches mutex ;;
+    rt-gaps)
+      run_timed_event_masks fifo
+      run_timed_event_masks adverse
+      run_timeout_batches sem
+      run_timeout_batches mutex
+      ;;
     "") run_all_tests ;;
   esac
 fi
 
-PROBE_PASS=0
-PROBE_FAIL=0
-FUNCTIONAL_PASS=0
-FUNCTIONAL_FAIL=0
-BENCHMARK_PASS=0
-BENCHMARK_FAIL=0
+# Record types are explicit; display names have no effect on qualification.
+hrt_qual_count
 
-for i in "${!STATUSES[@]}"; do
-  name="${NAMES[$i]}"
-  status="${STATUSES[$i]}"
-  if [[ "$name" == "Board probe" ]]; then
-    [[ "$status" == PASS ]] && ((PROBE_PASS+=1)) || ((PROBE_FAIL+=1))
-  elif [[ "$name" == "DWT "*" timing" ]]; then
-    [[ "$status" == PASS ]] && ((BENCHMARK_PASS+=1)) || ((BENCHMARK_FAIL+=1))
-  else
-    [[ "$status" == PASS ]] && ((FUNCTIONAL_PASS+=1)) || ((FUNCTIONAL_FAIL+=1))
-  fi
-done
-
-if [[ "$ONLY_MODE" == "benchmark" ]]; then
+if [[ "$ONLY_MODE" == "benchmark" || "$ONLY_MODE" == "interference" || "$ONLY_MODE" == "masking" || "$ONLY_MODE" == "event-timed" || "$ONLY_MODE" == "event-timed-deep" || "$ONLY_MODE" == "timeout-batch-sem" || "$ONLY_MODE" == "timeout-batch-mutex" || "$ONLY_MODE" == "rt-gaps" ]]; then
   FUNCTIONAL_NOT_RUN=$FUNCTIONAL_TOTAL
 else
   FUNCTIONAL_NOT_RUN=$((FUNCTIONAL_TOTAL - FUNCTIONAL_PASS - FUNCTIONAL_FAIL))
@@ -757,7 +946,24 @@ else
   (( BENCHMARK_NOT_RUN < 0 )) && BENCHMARK_NOT_RUN=0
 fi
 
-RUN_FAIL=$((PROBE_FAIL + FUNCTIONAL_FAIL + BENCHMARK_FAIL))
+# Generate a reproducible, machine-readable CSV for this exact source SHA.
+# It is an on-demand derivative of the local run, not tracked historical data.
+TIMING_CSV="$RUN_DIR/timing_metrics.csv"
+EXPORT_FAILED=0
+if ! python3 "$ROOT_DIR/scripts/summarize_stm32_timing.py" \
+     --run-dir "$RUN_DIR" --output "$TIMING_CSV" \
+     --source-sha "$SHA" --samples "$TIMING_SAMPLES" \
+     --mode "${ONLY_MODE:-all}"; then
+  EXPORT_FAILED=1
+fi
+# A malformed/overpopulated matrix must fail rather than clamp to 0 NOT RUN.
+COUNT_MISMATCH=0
+if (( PROBE_PASS + PROBE_FAIL != 1 ||
+      FUNCTIONAL_PASS + FUNCTIONAL_FAIL > FUNCTIONAL_TOTAL ||
+      BENCHMARK_PASS + BENCHMARK_FAIL > BENCHMARK_TOTAL )); then
+  COUNT_MISMATCH=1
+fi
+RUN_FAIL=$((PROBE_FAIL + FUNCTIONAL_FAIL + BENCHMARK_FAIL + EXPORT_FAILED + COUNT_MISMATCH))
 
 {
   echo "## Test results"; echo
@@ -770,6 +976,19 @@ RUN_FAIL=$((PROBE_FAIL + FUNCTIONAL_FAIL + BENCHMARK_FAIL))
 } >> "$REPORT"
 
 append_switch_breakdown_report
+
+{
+  echo
+  echo "## Reproducible timing data"
+  echo
+  if (( EXPORT_FAILED == 0 )); then
+    echo "- Machine-readable observed DWT measurements: \`timing_metrics.csv\`"
+    echo "- Regeneration source: this run's local \`raw/\` GDB/CSV outputs"
+    echo "- Results are measured configuration-specific evidence, **not WCET bounds**."
+  else
+    echo "- Timing CSV generation: **FAIL** (malformed or missing records)."
+  fi
+} >> "$REPORT"
 
 {
   echo; echo "## Qualification verdict"; echo
@@ -786,7 +1005,7 @@ append_switch_breakdown_report
       if (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
-    benchmark)
+    benchmark|interference|masking|event-timed|event-timed-deep|timeout-batch-sem|timeout-batch-mutex|rt-gaps)
       if (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )); then echo "- Overall: **PASS**"
       else echo "- Overall: **FAIL**"; fi
       ;;
@@ -821,8 +1040,8 @@ for i in "${!NAMES[@]}"; do printf '%-44s %s\n' "${NAMES[$i]}" "${STATUSES[$i]}"
 echo
 echo "Benchmark timing (cycles, min / avg / max):"
 for i in "${!NAMES[@]}"; do
-  case "${NAMES[$i]}" in
-    "DWT "*" timing")
+  case "${KINDS[$i]}" in
+    benchmark)
       min="$(sed -n 's/.*min=\([0-9][0-9]*\) cycles.*/\1/p' <<< "${NOTES[$i]}")"
       avg="$(sed -n 's/.*avg=\([0-9][0-9]*\) cycles.*/\1/p' <<< "${NOTES[$i]}")"
       max="$(sed -n 's/.*max=\([0-9][0-9]*\) cycles.*/\1/p' <<< "${NOTES[$i]}")"
@@ -862,7 +1081,7 @@ case "$ONLY_MODE" in
   functional)
     (( RUN_FAIL == 0 && FUNCTIONAL_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
-  benchmark)
+  benchmark|interference|masking|event-timed|event-timed-deep|timeout-batch-sem|timeout-batch-mutex|rt-gaps)
     (( RUN_FAIL == 0 && BENCHMARK_NOT_RUN == 0 )) && OVERALL=PASS || OVERALL=FAIL
     ;;
   "")
@@ -872,6 +1091,7 @@ esac
 
 echo "Overall    : $OVERALL"
 echo "Report     : $REPORT"
+echo "Timing CSV : $TIMING_CSV"
 echo "Raw logs   : $RAW"
 if [[ -z "$ONLY_MODE" ]]; then
   echo "Release evidence: retain this full run; package it with:"

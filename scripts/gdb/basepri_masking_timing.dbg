@@ -1,0 +1,78 @@
+# HardRT NUCLEO-H755ZI-Q BASEPRI IRQ response diagnostic.
+# Measurements begin immediately before a software NVIC pending operation.
+# They are not external hardware event-to-ISR-entry latency or WCET.
+
+set confirm off
+set pagination off
+set print pretty on
+set mem inaccessible-by-default off
+
+target extended-remote :3333
+monitor arm semihosting disable
+monitor reset halt
+
+break hrt_error
+commands
+  silent
+  printf "\n*** hrt_error hit ***\n"
+  bt
+  detach
+  quit
+end
+
+break *masking_target_reached
+commands
+  silent
+  set $base = (unsigned int)$r0
+  set $hz = *(unsigned int*)($base + 0)
+  set $target = *(unsigned int*)($base + 4)
+  set $error = *(unsigned int*)($base + 8)
+  set $ceiling = *(unsigned int*)($base + 12)
+  set $low_priority = *(unsigned int*)($base + 16)
+  set $high_priority = *(unsigned int*)($base + 20)
+  set $iterations = *(unsigned int*)($base + 24)
+  set $final = *(unsigned int*)($base + 28)
+
+  set $count0 = *(unsigned int*)($base + 32)
+  set $count1 = *(unsigned int*)($base + 36)
+  set $count2 = *(unsigned int*)($base + 40)
+  set $mask0 = *(unsigned int*)($base + 44)
+  set $mask1 = *(unsigned int*)($base + 48)
+  set $mask2 = *(unsigned int*)($base + 52)
+
+  set $min0 = *(unsigned int*)($base + 56)
+  set $min1 = *(unsigned int*)($base + 60)
+  set $min2 = *(unsigned int*)($base + 64)
+  set $avg0 = *(unsigned int*)($base + 68)
+  set $avg1 = *(unsigned int*)($base + 72)
+  set $avg2 = *(unsigned int*)($base + 76)
+  set $max0 = *(unsigned int*)($base + 80)
+  set $max1 = *(unsigned int*)($base + 84)
+  set $max2 = *(unsigned int*)($base + 88)
+  set $work_min = *(unsigned int*)($base + 92)
+  set $work_avg = *(unsigned int*)($base + 96)
+  set $work_max = *(unsigned int*)($base + 100)
+
+  printf "\n[BASEPRI MASKING TIMING]\n"
+  printf "SystemCoreClock=%u Hz\n", $hz
+  printf "masking_samples=%u error=%u\n", $target, $error
+  printf "masking_config=ceiling_basepri=%u low_priority=%u high_priority=%u work_iterations=%u final_basepri=%u\n", $ceiling, $low_priority, $high_priority, $iterations, $final
+  printf "masking_result=low_unmasked count=%u irq_count=%u handler_basepri=%u min=%u avg=%u max=%u\n", $target, $count0, $mask0, $min0, $avg0, $max0
+  printf "masking_result=low_masked count=%u irq_count=%u handler_basepri=%u min=%u avg=%u max=%u\n", $target, $count1, $mask1, $min1, $avg1, $max1
+  printf "masking_result=high_masked count=%u irq_count=%u handler_basepri=%u min=%u avg=%u max=%u\n", $target, $count2, $mask2, $min2, $avg2, $max2
+  printf "masking_work=min=%u avg=%u max=%u\n", $work_min, $work_avg, $work_max
+  printf "NOTE: IRQ entry marker is the first C-level DWT read, after exception entry/prologue.\n"
+  printf "NOTE: low_masked includes 128 work iterations and profiling/critical-exit overhead; synthetic software NVIC-pend, not physical IRQ assertion.\n"
+  printf "NOTE: no RTOS API is called from either IRQ handler; SysTick disabled.\n"
+
+  if $error == 0 && $target > 0 && $hz > 0 && $iterations == 128 && $final == 0 && $ceiling > 0 && $count0 == $target && $count1 == $target && $count2 == $target && $mask0 == 0 && $mask1 == 0 && $mask2 == $ceiling && $min0 > 0 && $min0 <= $avg0 && $avg0 <= $max0 && $min1 > 0 && $min1 <= $avg1 && $avg1 <= $max1 && $min2 > 0 && $min2 <= $avg2 && $avg2 <= $max2 && $work_min > 0 && $work_min <= $work_avg && $work_avg <= $work_max
+    printf "RESULT: PASS\n"
+  else
+    printf "RESULT: FAIL (error=%u)\n", $error
+  end
+
+  detach
+  quit
+end
+
+continue

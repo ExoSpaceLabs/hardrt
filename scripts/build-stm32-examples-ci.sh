@@ -5,6 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 bash -n "$ROOT_DIR/scripts/stm32_manual_test_full.sh"
 bash -n "$ROOT_DIR/scripts/stm32_sync_benchmark.sh" "$ROOT_DIR/scripts/test_stm32_sync_parser.sh"
 bash "$ROOT_DIR/scripts/test_stm32_sync_parser.sh"
+python3 "$ROOT_DIR/scripts/summarize_stm32_timing.py" --self-test
+bash "$ROOT_DIR/scripts/test_stm32_qualification_results.sh"
 BUILD_TYPE="${BUILD_TYPE:-Release}"
 GENERATOR="${GENERATOR:-Ninja}"
 JOBS="${JOBS:-$(nproc)}"
@@ -37,6 +39,9 @@ bash -n \
   "$ROOT_DIR/scripts/build-lib-stm32h7xx-periodic-validation.sh" \
   "$ROOT_DIR/scripts/build-lib-stm32h7xx-basepri-validation.sh" \
   "$ROOT_DIR/scripts/build-lib-stm32h7xx-sync-benchmark.sh" \
+  "$ROOT_DIR/scripts/build-lib-stm32h7xx-basepri-timing.sh" \
+  "$ROOT_DIR/scripts/build-lib-stm32h7xx-event-timed-mask.sh" \
+  "$ROOT_DIR/scripts/build-lib-stm32h7xx-timeout-batch.sh" \
   "$ROOT_DIR/scripts/stm32_sync_benchmark.sh"
 
 configure_library() {
@@ -76,12 +81,12 @@ build_app() {
 }
 
 configure_timing_library() {
-  local build_dir="$1" install_dir="$2" hook_header="$3"
+  local build_dir="$1" install_dir="$2" hook_header="$3" profile="${4:-ipc}"
   rm -rf "$build_dir" "$install_dir"
   cmake -S "$ROOT_DIR" -B "$build_dir" -G "$GENERATOR" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DHARDRT_PORT=cortex_m \
     -DHARDRT_BUILD_TESTS=OFF -DHARDRT_BUILD_EXAMPLES=OFF -DHARDRT_ENABLE_CPP=OFF \
-    -DHARDRT_TIMING_PROFILE=ipc -DHARDRT_TIMING_HOOK_HEADER="$hook_header" \
+    -DHARDRT_TIMING_PROFILE="$profile" -DHARDRT_TIMING_HOOK_HEADER="$hook_header" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN"
   cmake --build "$build_dir" --parallel "$JOBS"
   cmake --install "$build_dir" --prefix "$install_dir"
@@ -106,6 +111,8 @@ build_app hardrt_h755_periodic_validation "$ROOT_DIR/examples/hardrt_h755_period
 build_app hardrt_h755_ipc_timeout_validation "$ROOT_DIR/examples/hardrt_h755_ipc_timeout_validation" "$BASE_INSTALL"
 build_app hardrt_h755_mutex_pi_validation "$ROOT_DIR/examples/hardrt_h755_mutex_pi_validation" "$BASE_INSTALL"
 build_app hardrt_h755_basepri_validation "$ROOT_DIR/examples/hardrt_h755_basepri_validation" "$BASE_INSTALL"
+build_app hardrt_h755_basepri_timing "$ROOT_DIR/examples/hardrt_h755_basepri_timing" "$BASE_INSTALL" \
+  -DHARDRT_MASKING_SAMPLES=8
 
 # The timing-image library is private and deliberately differs from production.
 SYNC_BUILD="$ROOT_DIR/build-cortex_m-sync-profile-ci"
@@ -119,8 +126,26 @@ cmake --build "$SYNC_BUILD" --parallel "$JOBS"
 cmake --install "$SYNC_BUILD" --prefix "$SYNC_INSTALL"
 build_app hardrt_h755_sync_benchmark "$ROOT_DIR/examples/hardrt_h755_sync_benchmark" "$SYNC_INSTALL" \
   -DHARDRT_BENCH_SAMPLES=8
+build_app hardrt_h755_event_timed_1 "$ROOT_DIR/examples/hardrt_h755_event_timeout_masked" "$SYNC_INSTALL" \
+  -DHRT_EVENT_TIMED_WAITERS=1 -DHRT_EVENT_TIMED_SAMPLES=8
+build_app hardrt_h755_event_timed_deep_1 "$ROOT_DIR/examples/hardrt_h755_event_timeout_masked" "$SYNC_INSTALL" \
+  -DHRT_EVENT_TIMED_WAITERS=1 -DHRT_EVENT_TIMED_SAMPLES=8 -DHRT_EVENT_TIMED_ADVERSE_ORDER=1
+build_app hardrt_h755_timeout_batch_sem_1 "$ROOT_DIR/examples/hardrt_h755_timeout_batch" "$SYNC_INSTALL" \
+  -DHRT_TIMEOUT_BATCH_WAITERS=1 -DHRT_TIMEOUT_BATCH_SAMPLES=8 -DHRT_TIMEOUT_BATCH_MUTEX=0
+build_app hardrt_h755_timeout_batch_mutex_1 "$ROOT_DIR/examples/hardrt_h755_timeout_batch" "$SYNC_INSTALL" \
+  -DHRT_TIMEOUT_BATCH_WAITERS=1 -DHRT_TIMEOUT_BATCH_SAMPLES=8 -DHRT_TIMEOUT_BATCH_MUTEX=1
 build_app hardrt_h755_dwt_event_to_task "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=event_to_task -DHARDRT_TIMING_TARGET_SAMPLES=8
 build_app hardrt_h755_dwt_scheduler_decision "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=scheduler_decision -DHARDRT_TIMING_TARGET_SAMPLES=8
+build_app hardrt_h755_dwt_yield_switch "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=yield_switch -DHARDRT_TIMING_TARGET_SAMPLES=8
+build_app hardrt_h755_dwt_sem_task_handoff "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=sem_task_handoff -DHARDRT_TIMING_TARGET_SAMPLES=8
+build_app hardrt_h755_dwt_mutex_pi_handoff "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=mutex_pi_handoff -DHARDRT_TIMING_TARGET_SAMPLES=8
+build_app hardrt_h755_dwt_irq_baseline "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=irq_baseline -DHARDRT_TIMING_TARGET_SAMPLES=8
+build_app hardrt_h755_dwt_irq_hp_nested "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$BASE_INSTALL" -DHARDRT_TIMING_CASE=irq_hp_nested -DHARDRT_TIMING_TARGET_SAMPLES=8
+SCHED_BUILD="$ROOT_DIR/build-cortex_m-timing-scheduler-ci"
+SCHED_INSTALL="$ROOT_DIR/install-cortexm-timing-scheduler-ci"
+configure_timing_library "$SCHED_BUILD" "$SCHED_INSTALL" \
+  "$ROOT_DIR/examples/hardrt_h755_dwt_timing/inc/hardrt_timing_scheduler_hooks.h" scheduler
+build_app hardrt_h755_dwt_ready_selection "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$SCHED_INSTALL" -DHARDRT_TIMING_CASE=ready_selection -DHARDRT_TIMING_TARGET_SAMPLES=8
 
 # Signal profiling cases use direct DWT timestamps and an uninstrumented kernel.
 # Compile the latency and O(1) notification paths against the ordinary config,
@@ -144,6 +169,21 @@ for scan_case in event_scan_none event_scan_one event_scan_all; do
   build_app "hardrt_h755_dwt_${scan_case}_32" "$ROOT_DIR/examples/hardrt_h755_dwt_timing" "$SIGNAL33_INSTALL" \
     -DHARDRT_TIMING_CASE="$scan_case" -DHARDRT_TIMING_SIGNAL_WAITERS=32 -DHARDRT_TIMING_TARGET_SAMPLES=8
 done
+
+# Compile 32 real timed event waiters plus one lower-priority controller
+# against an instrumented kernel configured for all 33 application tasks.
+TIMED33_BUILD="$ROOT_DIR/build-cortex_m-timed33-ci"
+TIMED33_INSTALL="$ROOT_DIR/install-cortexm-timed33-ci"
+configure_library "$TIMED33_BUILD" "$TIMED33_INSTALL" \
+  -DHARDRT_CFG_MAX_TASKS=33 -DHARDRT_CORTEXM_CRIT_PROFILE=ON
+build_app hardrt_h755_event_timed_32 "$ROOT_DIR/examples/hardrt_h755_event_timeout_masked" "$TIMED33_INSTALL" \
+  -DHRT_EVENT_TIMED_WAITERS=32 -DHRT_EVENT_TIMED_SAMPLES=8
+build_app hardrt_h755_event_timed_deep_32 "$ROOT_DIR/examples/hardrt_h755_event_timeout_masked" "$TIMED33_INSTALL" \
+  -DHRT_EVENT_TIMED_WAITERS=32 -DHRT_EVENT_TIMED_SAMPLES=8 -DHRT_EVENT_TIMED_ADVERSE_ORDER=1
+build_app hardrt_h755_timeout_batch_sem_32 "$ROOT_DIR/examples/hardrt_h755_timeout_batch" "$TIMED33_INSTALL" \
+  -DHRT_TIMEOUT_BATCH_WAITERS=32 -DHRT_TIMEOUT_BATCH_SAMPLES=8 -DHRT_TIMEOUT_BATCH_MUTEX=0
+build_app hardrt_h755_timeout_batch_mutex_32 "$ROOT_DIR/examples/hardrt_h755_timeout_batch" "$TIMED33_INSTALL" \
+  -DHRT_TIMEOUT_BATCH_WAITERS=32 -DHRT_TIMEOUT_BATCH_SAMPLES=8 -DHRT_TIMEOUT_BATCH_MUTEX=1
 
 # Compile every tick/sleeper workload branch using the normal eight-task
 # configuration, then compile the most demanding simultaneous-expiry workload

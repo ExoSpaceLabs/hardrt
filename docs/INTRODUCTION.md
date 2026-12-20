@@ -6,7 +6,7 @@ The Cortex-M target is being developed toward an **explicitly qualified hard rea
 
 ## Scope
 
-HardRT 0.6.0 provides:
+HardRT 0.7.0 provides:
 
 - static application-owned task stacks and bounded task capacity;
 - fixed-priority, global round-robin, and fixed-priority round-robin scheduling;
@@ -19,7 +19,9 @@ HardRT 0.6.0 provides:
 - per-task 32-bit notifications;
 - task and ISR producer operations where documented;
 - null, POSIX, and Cortex-M ports;
-- optional allocation-free C++17 wrappers.
+- optional allocation-free C++17 wrappers;
+- private O(1) arbitrary timeout cancellation with bounded delta-ordered insertion;
+- additional Cortex-M timing/interference diagnostics and an expanded required 16-functional/56-metric release matrix.
 
 It intentionally does not provide a heap, filesystem, networking stack, device HAL, process isolation, or general-purpose operating-system services.
 
@@ -59,8 +61,8 @@ The hosted POSIX port currently reserves process-wide `SIGALRM` and `SIGUSR2`. T
 The release progression is maintained in [ROADMAP.md](ROADMAP.md) and the qualification umbrella #48:
 
 - **0.6.x:** bounded IPC timeouts, bounded mutex priority inversion, absolute periodic timing, and synchronization-critical timing decisions;
-- **0.7.x:** timing decomposition, release jitter, IRQ/task interference, machine-readable evidence, and configuration-specific bounds;
-- **0.8.x:** pre-1 API/kernel hardening, architecture-neutral interfaces, memory accounting, and static-analysis depth;
+- **0.7.x:** bounded timer cancellation, timer/IRQ/mutex timing decomposition, machine-readable H755 diagnostics and conditional configuration-specific timing evidence;
+- **0.8.x:** mutex PI timeout scalability (#123), pre-1 API/kernel hardening, architecture-neutral interfaces, memory accounting and static-analysis depth;
 - **0.9.x:** frozen 1.0 API/configuration candidate and complete qualification campaign;
 - **1.0.0:** stable, explicitly qualified hard-real-time contract for documented Cortex-M configurations.
 

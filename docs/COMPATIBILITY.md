@@ -93,6 +93,32 @@ The versioned CMake package name and exported target names are retained.
 The `VERSION` file is the sole source for CMake project, generated header,
 software asset version, and non-v-prefixed tag naming.
 
+## v0.7.0 candidate compatibility boundary
+
+0.7.0 retains the 0.6 shared finite-timeout, priority-inheritance and
+phase-preserving periodic APIs. The global intrusive delta timeout queue now
+tracks a **private predecessor byte per task slot** so satisfying or
+cancelling an arbitrary timed wait is O(1) in timer-queue traversal work,
+rather than O(N). Sorted insertion is still O(N), and all critical-section
+state transitions preserve their existing task/IRQ serialization policy.
+
+This is an internal representation and diagnostic expansion. The
+`HARDRT_CORTEXM_CRIT_PROFILE` and private PI DWT probes are
+**opt-in** build instrumentation, disabled for release/default libraries.
+Additional sample-based measurements do not establish numerical WCET or a
+complete hardware interrupt-response bound.
+
+The public package and target names remain unchanged. As with other
+pre-1.0 minor releases, **do not assume precompiled 0.6 objects remain
+binary-compatible**; rebuild all application sources against the matching
+0.7 headers and library. Use `find_package(HardRT 0.7 REQUIRED)`.
+
+The 32-simultaneous-mutex-expiry measurement at 64 MHz is a documented
+configuration-sensitive timing warning, not a new one-millisecond API
+guarantee. PI recalculation scalability changes are deferred to
+[#123](https://github.com/ExoSpaceLabs/hardrt/issues/123)
+for the next development line.
+
 ## 1.0 intent
 
 The 1.0 release will define a stronger stable public API boundary. Any ABI guarantee for concrete public C structures will be stated separately and supported by suitable evidence rather than inferred from the version number alone.

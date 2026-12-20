@@ -164,7 +164,7 @@ expiry, scheduler interference and response-time analysis (#53/#52/#54).
 - scheduler/context-switch decomposition;
 - hardware event -> ISR -> READY -> PendSV -> task decomposition;
 - synchronization fast-path/contention/handoff cost;
-- maximum critical-section characterization;
+- maximum critical-section characterization ([CORTEXM_CRITICAL_SECTION_AUDIT.md](CORTEXM_CRITICAL_SECTION_AUDIT.md) inventories all explicit Cortex-M C masking sites and conditional structural work ceilings; numerical WCET remains unproven);
 - periodic release jitter and phase error relative to the persistent nominal schedule;
 - higher-priority task/IRQ interference;
 - complete machine-readable evidence metadata;

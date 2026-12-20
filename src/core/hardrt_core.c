@@ -8,6 +8,7 @@
 #include "hardrt_time.h"
 #include "hardrt_port_int.h"
 #include "hardrt_deadline.h"
+#include "hardrt_timing.h"
 
 #ifndef HARDRT_STALL_ON_ERROR
 #define HARDRT_STALL_ON_ERROR 0
@@ -77,8 +78,9 @@ static uint8_t g_rq_next[HARDRT_MAX_TASKS];
  * Sleeping tasks use one global intrusive delta queue. g_sleep_delta[id] is
  * relative to the preceding node, so the tick path only touches the head when
  * nothing expires. Equal deadlines are represented by zero-delta followers.
- * Insertion is bounded O(N) in task context; tick work is O(1) without expiry
- * and O(K) when K tasks actually wake.
+ * Insertion is bounded O(N) in task context; cancellation is O(1) using
+ * per-task predecessor links. Tick queue traversal is O(1) without expiry
+ * and O(K) for K expired queue nodes (cancellation callbacks may add work).
  */
 #define HRT_SLEEP_NONE UINT8_MAX
 
@@ -90,6 +92,9 @@ typedef enum {
 
 static uint8_t g_sleep_head = HRT_SLEEP_NONE;
 static uint8_t g_sleep_next[HARDRT_MAX_TASKS];
+/* Private predecessor links make arbitrary task timeout cancellation O(1)
+ * without changing insertion order, delta accounting or installed ABI. */
+static uint8_t g_sleep_prev[HARDRT_MAX_TASKS];
 static uint32_t g_sleep_delta[HARDRT_MAX_TASKS];
 static uint8_t g_timer_kind[HARDRT_MAX_TASKS];
 static hrt_wait_result_t g_wait_result[HARDRT_MAX_TASKS];
@@ -386,7 +391,11 @@ static void sleepq_insert(const int id, const uint32_t ticks) {
 
     g_sleep_delta[task_id] = remaining;
     g_sleep_next[task_id] = current;
-    if (current != HRT_SLEEP_NONE) g_sleep_delta[current] -= remaining;
+    g_sleep_prev[task_id] = prev;
+    if (current != HRT_SLEEP_NONE) {
+        g_sleep_delta[current] -= remaining;
+        g_sleep_prev[current] = task_id;
+    }
 
     if (prev == HRT_SLEEP_NONE) {
         g_sleep_head = task_id;
@@ -396,21 +405,31 @@ static void sleepq_insert(const int id, const uint32_t ticks) {
 }
 
 static int sleepq_remove(const int id) {
-    if (id < 0 || id >= HARDRT_MAX_TASKS) return -1;
+    if (id < 0 || id >= HARDRT_APP_MAX_TASKS) return -1;
 
     const uint8_t task_id = (uint8_t)id;
-    uint8_t prev = HRT_SLEEP_NONE;
-    uint8_t current = g_sleep_head;
+    const uint8_t prev = g_sleep_prev[task_id];
+    const uint8_t next = g_sleep_next[task_id];
 
-    while (current != HRT_SLEEP_NONE && current != task_id) {
-        prev = current;
-        current = g_sleep_next[current];
+    /* Fail closed on missing/corrupt membership. There is deliberately no
+     * linear search here: only the target and its two neighbor links matter.
+     * This routine is called under the same kernel critical section as insert
+     * and tick-pop, so these checks and updates are serialized. */
+    if (g_timer_kind[task_id] == (uint8_t)HRT_TIMER_NONE ||
+        (prev == HRT_SLEEP_NONE
+             ? g_sleep_head != task_id
+             : prev >= HARDRT_APP_MAX_TASKS ||
+               g_sleep_next[prev] != task_id) ||
+        (next != HRT_SLEEP_NONE &&
+         (next >= HARDRT_APP_MAX_TASKS ||
+          g_sleep_prev[next] != task_id))) {
+        return -1;
     }
-    if (current == HRT_SLEEP_NONE) return -1;
 
-    const uint8_t next = g_sleep_next[current];
     if (next != HRT_SLEEP_NONE) {
-        g_sleep_delta[next] += g_sleep_delta[current];
+        /* Preserve the successor's absolute deadline when bypassing a node. */
+        g_sleep_delta[next] += g_sleep_delta[task_id];
+        g_sleep_prev[next] = prev;
     }
 
     if (prev == HRT_SLEEP_NONE) {
@@ -419,8 +438,9 @@ static int sleepq_remove(const int id) {
         g_sleep_next[prev] = next;
     }
 
-    g_sleep_next[current] = HRT_SLEEP_NONE;
-    g_sleep_delta[current] = 0u;
+    g_sleep_prev[task_id] = HRT_SLEEP_NONE;
+    g_sleep_next[task_id] = HRT_SLEEP_NONE;
+    g_sleep_delta[task_id] = 0u;
     return 0;
 }
 
@@ -513,6 +533,7 @@ int hrt_init(const hrt_config_t *cfg) {
     memset(g_tcbs, 0, sizeof(g_tcbs));
     readyq_reset_storage();
     memset(g_sleep_next, HRT_SLEEP_NONE, sizeof(g_sleep_next));
+    memset(g_sleep_prev, HRT_SLEEP_NONE, sizeof(g_sleep_prev));
     memset(g_sleep_delta, 0, sizeof(g_sleep_delta));
     memset(g_timer_kind, HRT_TIMER_NONE, sizeof(g_timer_kind));
     memset(g_wait_cancel, 0, sizeof(g_wait_cancel));
@@ -1085,6 +1106,10 @@ int hrt__sleep_tick(void) {
         void *const wait_context = g_wait_context[id];
 
         g_sleep_head = g_sleep_next[id];
+        if (g_sleep_head != HRT_SLEEP_NONE) {
+            g_sleep_prev[g_sleep_head] = HRT_SLEEP_NONE;
+        }
+        g_sleep_prev[id] = HRT_SLEEP_NONE;
         g_sleep_next[id] = HRT_SLEEP_NONE;
         g_sleep_delta[id] = 0u;
         timer_clear_locked(id);
@@ -1212,6 +1237,41 @@ void hrt_error(const hrt_err code) {
 }
 
 #ifdef HARDRT_TEST_HOOKS
+/* Hosted-only structural invariant check. This validates BOTH directions,
+ * timer membership and detached-node hygiene after cancellation/expiry. No
+ * allocator and no production-state changes; call only under a quiescent test
+ * scheduler or from a task while the hosted kernel lock is owned. */
+int hrt__test_sleepq_links_valid(void) {
+    uint8_t seen[HARDRT_MAX_TASKS] = {0};
+    uint8_t prev = HRT_SLEEP_NONE;
+    uint8_t current = g_sleep_head;
+    int count = 0;
+
+    while (current != HRT_SLEEP_NONE) {
+        if (current >= HARDRT_APP_MAX_TASKS ||
+            seen[current] != 0u ||
+            g_timer_kind[current] == (uint8_t)HRT_TIMER_NONE ||
+            g_sleep_prev[current] != prev ||
+            ++count > HARDRT_APP_MAX_TASKS) {
+            return 0;
+        }
+        seen[current] = 1u;
+        prev = current;
+        current = g_sleep_next[current];
+    }
+
+    for (int id = 0; id < HARDRT_MAX_TASKS; ++id) {
+        if (seen[id] != 0u) continue;
+        if (g_timer_kind[id] != (uint8_t)HRT_TIMER_NONE ||
+            g_sleep_prev[id] != HRT_SLEEP_NONE ||
+            g_sleep_next[id] != HRT_SLEEP_NONE ||
+            g_sleep_delta[id] != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 void hrt__test_set_tick(uint32_t v) { g_tick = v; }
 uint32_t hrt__test_get_tick(void) { return g_tick; }
 void hrt__test_reset_wake_preempt_decisions(void) { g_test_wake_preempt_decisions = 0u; }
@@ -1294,7 +1354,9 @@ uintptr_t hrt__schedule(const uintptr_t old_sp) {
         hrt__prepare_current_for_reschedule();
     }
 
+    HRT_TIMING_READY_PICK_BEGIN();
     const int next_id = hrt__pick_next_ready();
+    HRT_TIMING_READY_PICK_END();
 #if HARDRT_DEBUG == 1
     dbg_id_save = g_current;
     dbg_sp_save = (uint32_t)old_sp;

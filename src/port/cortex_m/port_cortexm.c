@@ -135,20 +135,33 @@ static void _configure_fpu_context(void) {
 static uint32_t g_basepri_prev = 0;
 static volatile uint32_t g_cs_nest = 0;
 
-/* Diagnostic-only: the DWT window starts after raising BASEPRI and ends before
- * restoring it. Results exclude entry/exit instruction overhead. The
- * benchmark enables DWT before scheduling. Unprofiled builds are unchanged. */
+/* Diagnostic-only: two synchronized DWT windows on each outermost entry:
+ * (1) legacy interior, after BASEPRI raise/barrier and before restoration;
+ * (2) inclusive bracket, sampled immediately before the raise and after
+ * restore/barrier, thereby including their surrounding instrumented work.
+ * The bracket is NOT the precise architectural masked interval: an interrupt
+ * arriving after unmask can lengthen the result. Neither window proves WCET.
+ * The benchmark enables DWT before scheduling. Unprofiled builds unchanged. */
 #if defined(HARDRT_CORTEXM_CRIT_PROFILE) && HARDRT_CORTEXM_CRIT_PROFILE
 #define HRT_DWT_CYCCNT (*(volatile uint32_t *)0xE0001004UL)
 volatile uint32_t hrt__bench_cs_last_cycles;
 volatile uint32_t hrt__bench_cs_outer_count;
+volatile uint32_t hrt__bench_cs_bracket_last_cycles;
+volatile uint32_t hrt__bench_cs_bracket_outer_count;
+volatile uint32_t hrt__bench_cs_last_prev_basepri;
+volatile uint32_t hrt__bench_cs_last_restored_basepri;
 static uint32_t g_bench_cs_start;
+static uint32_t g_bench_cs_bracket_start;
 #endif
 
 void hrt_port_crit_enter(void) {
     const uint32_t prev = _get_BASEPRI();
     if (g_cs_nest == 0u) {
         g_basepri_prev = prev;
+#if defined(HARDRT_CORTEXM_CRIT_PROFILE) && HARDRT_CORTEXM_CRIT_PROFILE
+        g_bench_cs_bracket_start = HRT_DWT_CYCCNT;
+        hrt__bench_cs_last_prev_basepri = prev;
+#endif
         _raise_BASEPRI(_prio_to_basepri(HARDRT_MAX_SYSCALL_IRQ_PRIO));
         _hrt_port_barrier();
 #if defined(HARDRT_CORTEXM_CRIT_PROFILE) && HARDRT_CORTEXM_CRIT_PROFILE
@@ -168,8 +181,13 @@ void hrt_port_crit_exit(void) {
         _set_BASEPRI(g_basepri_prev);
         _hrt_port_barrier();
 #if defined(HARDRT_CORTEXM_CRIT_PROFILE) && HARDRT_CORTEXM_CRIT_PROFILE
+        const uint32_t bracket_end = HRT_DWT_CYCCNT;
+        hrt__bench_cs_last_restored_basepri = _get_BASEPRI();
         hrt__bench_cs_last_cycles = masked_end - g_bench_cs_start;
+        hrt__bench_cs_bracket_last_cycles =
+            bracket_end - g_bench_cs_bracket_start;
         hrt__bench_cs_outer_count++;
+        hrt__bench_cs_bracket_outer_count++;
 #endif
     }
 }
