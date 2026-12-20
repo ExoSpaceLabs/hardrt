@@ -1,17 +1,49 @@
 # HardRT v0.7.0 Release Notes
 
-HardRT 0.7.0 is a **pre-1.0 minor release candidate** focused on bounded
+HardRT 0.7.0 is a **pre-1.0 minor release** focused on bounded
 Cortex-M kernel operation costs, timeout-queue scalability, and reproducible
 STM32H755 timing characterization. It builds on the 0.6.0 deadline, mutex
 priority-inheritance and periodic-release contracts.
 
-**Release qualification status:** PENDING the final unfiltered
-NUCLEO-H755ZI-Q CM7 **16/16 functional + 56/56 benchmark metric** run
-on the frozen versioned `develop` commit. The prior 16/16 developmental
-timing-gap scenarios and historical 0.6 hardware results are **not**
-substitutes. The exact qualified source SHA, clock/toolchain configuration
-and final PASS verdict must be recorded here **after** the full board run,
-before promotion to `main`.
+**Hardware release qualification: PASS (20 December 2026).** The complete,
+unfiltered NUCLEO-H755ZI-Q CM7 physical campaign on **frozen, clean
+`develop` source `d8010f96c5d325dc2f8660de71fae3dfbfed9d8d`**
+passed **16/16 functional contracts**, **56/56 mandatory benchmark
+metrics**, board probe and Overall PASS, with zero failed or skipped cases.
+This is the hardware-qualified **source** commit; the eventual `main` merge
+and immutable release tag identify a potentially different commit whose
+build inputs must remain equivalent. The separate 16-case/40-metric
+development-only timing-gap campaign and historical 0.6 hardware results
+are **not** release acceptance substitutes.
+
+## Physical acceptance record (20 December 2026)
+
+- Run ID: `20261220T141241Z_d8010f96`; UTC
+  `2026-12-20T14:12:44+00:00` through `14:31:48+00:00`.
+- Qualified exact HardRT SHA: `d8010f96c5d325dc2f8660de71fae3dfbfed9d8d`
+  on `develop`, version `0.7.0`, **clean tracked source**.
+- NUCLEO-H755ZI-Q **CM7 at 64 MHz**; board revision not recorded.
+  Clean STM32CubeH7 SHA `f5c0b7a2b1f6eb26fde150f72edb2d7deb647066`;
+  ARM GNU GCC 10.3.1 (2021.07); GDB 12.1; OpenOCD 0.11.0;
+  CMake 3.22.1; Ubuntu 22.04 host.
+- **Board probe PASS; 16/16 functional PASS; 56/56 benchmark PASS;
+  0 failures; 0 skipped; Overall PASS.**
+- Independent raw log review verified **59/59 flash/program verifications**,
+  **59/59 GDB `RESULT: PASS` records**, and **76/76 machine-readable
+  timing rows** consistent with their referenced raw GDB or synchronization
+  CSV sources. The 76 exported entries include additional scheduler/PendSV
+  decomposition and paired sync API/masked results: they are *not*
+  additional mandatory benchmark cases. The opt-in sync benchmark contained
+  14 complete metric IDs with 10,000 samples each.
+- Source archive: `20261220T141241Z_d8010f96.zip`,
+  SHA-256 `2375d2a5ed61cb8c304ddab7f0fa14a827a23525caf3066dd28533013e8615a9`.
+  Complete raw evidence verified during review; this archive is an
+  operator-supplied diagnostic record, not a required software release asset.
+- **Non-blocking tool note:** OpenOCD target initialization repeatedly
+  reports an STM32H7 DBGMCU register-read warning at `0x5C001004`.
+  Despite these messages, every physical firmware flash verified and GDB
+  test passed. These warnings do not justify claiming error-free OpenOCD
+  initialization; see [release tracker #125](https://github.com/ExoSpaceLabs/hardrt/issues/125).
 
 ## Kernel changes
 
@@ -92,12 +124,12 @@ source line. As with all pre-1.0 **minor** releases, binary/layout
 compatibility with 0.6.x is **not guaranteed**. Rebuild consumers against
 the matching headers and library.
 
-Software publication is deliberately blocked until the final clean
-versioned `develop` source passes Documentation, Signal stress, Linux/ARM
-CI and the complete unfiltered physical H755 16/56 qualification. After
-explicit review, promotion to `main` triggers the existing guarded
-`0.7.0` tag, native amd64/arm64 and Cortex-M packages, checksums and
-GitHub Release automatically.
+Software publication is permitted **only after** the now-accepted
+full physical H755 16/56 qualification, green exact-source CI and a
+qualified-input-equivalent, explicitly reviewed `develop`→`main` merge.
+The guarded `0.7.0` tag, native amd64/arm64 and Cortex-M packages,
+checksums and GitHub Release are generated automatically after successful
+same-commit `main` CI. A published tag is never moved.
 
 ---
 
